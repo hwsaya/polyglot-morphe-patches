@@ -44,7 +44,7 @@ public final class PolyglotRuntime {
                 registerLifecycleCallbacks((Application) resolved);
             }
         }
-        if (context instanceof Activity && !(context instanceof PolyglotSettingsActivity)) {
+        if (context instanceof Activity && !PolyglotSettingsHost.isPolyglotSettingsActivity((Activity) context)) {
             PlayerControlsStub.attachToActivity((Activity) context);
         }
     }
@@ -61,7 +61,7 @@ public final class PolyglotRuntime {
 
             @Override
             public void onActivityResumed(@NonNull Activity activity) {
-                if (!(activity instanceof PolyglotSettingsActivity)) {
+                if (!PolyglotSettingsHost.isPolyglotSettingsActivity(activity)) {
                     PlayerControlsStub.attachToActivity(activity);
                 }
             }
