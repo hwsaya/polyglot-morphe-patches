@@ -21,6 +21,9 @@ import androidx.annotation.Nullable;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
+import icu.nullptr.polyglot.captions.CaptionPipeline;
+import icu.nullptr.polyglot.core.PolyglotCore;
+
 public final class PolyglotSettingsHost {
     public static final String HOST_ACTIVITY_CLASS = "com.google.android.libraries.social.licenses.LicenseActivity";
     public static final String SETTINGS_INTENT_DATA = "polyglot_settings_intent";
@@ -45,9 +48,9 @@ public final class PolyglotSettingsHost {
         boolean matchedByExtra = intent.getBooleanExtra(EXTRA_POLYGLOT_HOST, false);
         boolean matched = matchedByData || matchedByExtra;
         if (matched) {
-            PolyglotRuntime.logI("[Phase0.5][SettingsHost] Intercepted LicenseActivity.onCreate (data=" + data + ", extra=" + matchedByExtra + ")");
+            PolyglotRuntime.logI("[Phase1][SettingsHost] Intercepted LicenseActivity.onCreate (data=" + data + ", extra=" + matchedByExtra + ")");
         } else {
-            PolyglotRuntime.logD("[Phase0.5][SettingsHost] Passthrough LicenseActivity.onCreate (data=" + data + ")");
+            PolyglotRuntime.logD("[Phase1][SettingsHost] Passthrough LicenseActivity.onCreate (data=" + data + ")");
         }
         return matched;
     }
@@ -56,13 +59,13 @@ public final class PolyglotSettingsHost {
         if (activity == null || !shouldInterceptSilent(activity)) {
             return false;
         }
-        PolyglotRuntime.logI("[Phase0.5][SettingsHost] Guarded LicenseActivity." + methodName + " -> super");
+        PolyglotRuntime.logI("[Phase1][SettingsHost] Guarded LicenseActivity." + methodName + " -> super");
         return true;
     }
 
     public static boolean onOptionsItemSelected(@Nullable Activity activity, @Nullable MenuItem item) {
         if (activity != null && item != null && item.getItemId() == android.R.id.home) {
-            PolyglotRuntime.logI("[Phase0.5][SettingsHost] Handled ActionBar home click -> finish");
+            PolyglotRuntime.logI("[Phase1][SettingsHost] Handled ActionBar home click -> finish");
             activity.finish();
             return true;
         }
@@ -89,10 +92,11 @@ public final class PolyglotSettingsHost {
         int count = ATTACH_COUNT.incrementAndGet();
         boolean recreated = savedInstanceState != null;
         int orientation = activity.getResources().getConfiguration().orientation;
-        PolyglotRuntime.logI("[Phase0.5][SettingsHost] attach #" + count
+        PolyglotRuntime.logI("[Phase1][SettingsHost] attach #" + count
                 + " orientation=" + orientation
                 + " recreated=" + recreated
-                + " restoredDraftLen=" + savedDraftText.length());
+                + " coreInit=" + PolyglotCore.isInitialized()
+                + " prefCounter=" + PolyglotCore.getPrefTestCounter());
 
         activity.setTitle("PolyglotYT");
 
@@ -106,14 +110,14 @@ public final class PolyglotSettingsHost {
         container.setPadding(pad, dp(activity, 48), pad, dp(activity, 32));
 
         TextView title = new TextView(activity);
-        title.setText("PolyglotYT Phase 0.5 Settings Host");
+        title.setText("PolyglotYT Phase 1 Core Diagnostics");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         container.addView(title);
 
         TextView statusView = new TextView(activity);
         statusView.setTextColor(Color.parseColor("#D0D0D0"));
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -149,7 +153,7 @@ public final class PolyglotSettingsHost {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        inputLp.topMargin = dp(activity, 20);
+        inputLp.topMargin = dp(activity, 16);
         container.addView(draftInput, inputLp);
 
         LinearLayout buttonRow = new LinearLayout(activity);
@@ -159,12 +163,25 @@ public final class PolyglotSettingsHost {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        rowLp.topMargin = dp(activity, 20);
+        rowLp.topMargin = dp(activity, 16);
+
+        Button prefTestBtn = new Button(activity);
+        prefTestBtn.setText("Pref +1");
+        prefTestBtn.setOnClickListener(v -> {
+            PolyglotCore.incrementPrefTestCounter();
+            updateStatusText(activity, statusView, count, recreated);
+        });
+        buttonRow.addView(prefTestBtn);
 
         Button refreshBtn = new Button(activity);
         refreshBtn.setText("Refresh");
         refreshBtn.setOnClickListener(v -> updateStatusText(activity, statusView, count, recreated));
-        buttonRow.addView(refreshBtn);
+        LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        refreshLp.leftMargin = dp(activity, 8);
+        buttonRow.addView(refreshBtn, refreshLp);
 
         Button closeBtn = new Button(activity);
         closeBtn.setText("Close");
@@ -173,7 +190,7 @@ public final class PolyglotSettingsHost {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        closeLp.leftMargin = dp(activity, 12);
+        closeLp.leftMargin = dp(activity, 8);
         buttonRow.addView(closeBtn, closeLp);
 
         container.addView(buttonRow, rowLp);
@@ -196,10 +213,10 @@ public final class PolyglotSettingsHost {
                 + "\nIntent Data: " + data
                 + "\nAttach Count: " + attachCount + " (recreated=" + recreated + ")"
                 + "\nOrientation: " + activity.getResources().getConfiguration().orientation
-                + "\nHost Package: " + activity.getPackageName()
                 + "\nYouTube Version: " + PolyglotRuntime.getYouTubeVersion()
-                + "\nRuntime Initialized: " + PolyglotRuntime.isInitialized()
-                + " (calls=" + PolyglotRuntime.getInitCallCount() + ")"
+                + "\nRuntime / Core Init: " + PolyglotRuntime.isInitialized() + " / " + PolyglotCore.isInitialized()
+                + "\nConfig (SharedPrefs): " + PolyglotCore.getConfigSummary()
+                + "\nPipeline: " + CaptionPipeline.getDiagnosticSummary()
                 + "\nPlayerType Snapshot: " + snapshot
                 + "\nHook Counters: " + CaptionBridge.getDiagnosticCounters()
                 + "\nLast Render: " + CaptionBridge.getLastRenderSummary();

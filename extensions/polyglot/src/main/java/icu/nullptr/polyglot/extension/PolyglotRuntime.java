@@ -13,6 +13,8 @@ import androidx.annotation.Nullable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import icu.nullptr.polyglot.core.PolyglotCore;
+
 public final class PolyglotRuntime {
     public static final String TAG = "PolyglotMorphe";
 
@@ -40,6 +42,11 @@ public final class PolyglotRuntime {
             initSource = context.getClass().getName();
             youtubeVersion = resolveVersionName(resolved);
             logI("PolyglotRuntime initialized from " + initSource + ", host=" + resolved.getPackageName() + " v" + youtubeVersion);
+            try {
+                PolyglotCore.init(resolved, youtubeVersion);
+            } catch (Throwable t) {
+                logE("PolyglotCore.init failed", t);
+            }
             if (resolved instanceof Application) {
                 registerLifecycleCallbacks((Application) resolved);
             }
