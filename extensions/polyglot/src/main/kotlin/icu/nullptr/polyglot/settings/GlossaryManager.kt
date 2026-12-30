@@ -1,0 +1,74 @@
+package icu.nullptr.polyglot.settings
+
+import icu.nullptr.polyglot.core.PolyglotCore
+import java.util.Locale
+
+data class GlossaryEntry(
+    val source: String,
+    val target: String,
+)
+
+object GlossaryManager {
+    private val asciiWordRegex = Regex("^[A-Za-z0-9_\\- ]+$")
+
+    fun parseEntries(raw: String = PolyglotCore.config.glossaryText): List<GlossaryEntry> {
+        if (raw.isBlank()) return emptyList()
+        val result = ArrayList<GlossaryEntry>()
+        val seen = HashSet<String>()
+        for (line in raw.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val sepIndex = trimmed.indexOf('=')
+            if (sepIndex <= 0 || sepIndex >= trimmed.lastIndex) continue
+            val source = trimmed.substring(0, sepIndex).trim()
+            val target = trimmed.substring(sepIndex + 1).trim()
+            if (source.isEmpty() || target.isEmpty()) continue
+            val key = source.lowercase(Locale.ROOT)
+            if (seen.add(key)) {
+                result.add(GlossaryEntry(source = source, target = target))
+            }
+        }
+        return result
+    }
+
+    fun activeEntries(): List<GlossaryEntry> {
+        if (!PolyglotCore.config.glossaryEnabled) return emptyList()
+        return parseEntries()
+    }
+
+    fun matchForTexts(texts: List<String>): List<GlossaryEntry> {
+        val entries = activeEntries()
+        if (entries.isEmpty() || texts.isEmpty()) return emptyList()
+        val combined = texts.joinToString("\n").lowercase(Locale.ROOT)
+        return entries.filter { entry ->
+            val needle = entry.source.lowercase(Locale.ROOT)
+            if (asciiWordRegex.matches(entry.source)) {
+                Regex("(?i)(?<![A-Za-z0-9])${Regex.escape(entry.source)}(?![A-Za-z0-9])")
+                    .containsMatchIn(combined)
+            } else {
+                combined.contains(needle)
+            }
+        }
+    }
+
+    fun applyPostFallback(translated: String, matchedEntries: List<GlossaryEntry>): String {
+        if (translated.isBlank() || matchedEntries.isEmpty()) return translated
+        var output = translated
+        for (entry in matchedEntries) {
+            if (entry.source.equals(entry.target, ignoreCase = true)) continue
+            if (!asciiWordRegex.matches(entry.source)) continue
+            val pattern = Regex("(?i)(?<![A-Za-z0-9])${Regex.escape(entry.source)}(?![A-Za-z0-9])")
+            if (pattern.containsMatchIn(output)) {
+                output = pattern.replace(output, Regex.escapeReplacement(entry.target))
+            }
+        }
+        return output
+    }
+
+    fun fingerprintSource(): String {
+        if (!PolyglotCore.config.glossaryEnabled) return ""
+        val entries = parseEntries()
+        if (entries.isEmpty()) return ""
+        return entries.joinToString("\n") { "${it.source.lowercase(Locale.ROOT)}=${it.target}" }
+    }
+}
