@@ -14,7 +14,9 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import org.w3c.dom.Element
 import java.util.logging.Logger
+import javax.xml.parsers.DocumentBuilderFactory
 
 private const val CAPTION_BRIDGE = "Licu/nullptr/polyglot/extension/CaptionBridge;"
 private const val SETTINGS_HOST_CLASS = "Licu/nullptr/polyglot/extension/PolyglotSettingsHost;"
@@ -24,6 +26,8 @@ private const val SETTINGS_INTENT_DATA = "polyglot_settings_intent"
 private const val SETTINGS_ENTRY_KEY = "polyglot_settings_entry"
 private const val SETTINGS_TITLE_KEY = "polyglot_settings_title"
 private const val SETTINGS_ENTRY_TITLE_KEY = "polyglot_settings_entry_title"
+private const val BUNDLED_STRINGS_DEFAULT = "polyglot/values/strings.xml"
+private const val BUNDLED_STRINGS_ZH_CN = "polyglot/values-zh-rCN/strings.xml"
 
 private data class LifecycleGuardSpec(
     val name: String,
@@ -63,9 +67,10 @@ private val LICENSE_ACTIVITY_LIFECYCLE_SPECS = listOf(
 
 @Suppress("unused")
 val polyglotCaptionSpikePatch = patch(
-    name = "PolyglotYT Captions (Phase 0.5 Spike)",
-    description = "Phase 0.5 spike verification for PolyglotYT bilingual subtitle hooks, " +
-        "PlayerType reflection reading, and YouTube Settings entry via LicenseActivity hijacking. " +
+    name = "PolyglotYT Captions (Phase 1 Core)",
+    description = "Phase 1 core decoupling build for PolyglotYT bilingual subtitles: " +
+        "ports caption pipeline, scheduler, SharedPreferences config, and translation engine (stubbed in Phase 1), " +
+        "with PlayerType reflection reading and LicenseActivity settings host. " +
         "WARNING: Conflicts with the official Morphe Captions patch's bilingual subtitles feature; " +
         "disable bilingual subtitles in official Morphe Captions when patching with both sources."
 ) {
@@ -85,7 +90,7 @@ val polyglotCaptionSpikePatch = patch(
         matches.trackStateMethods.forEach { hookTrackState(it) }
 
         val targetPackage = resolveManifestPackageName()
-        injectSettingsStrings(logger)
+        injectPolyglotStrings(logger)
         injectSettingsEntryXml(logger, targetPackage)
         hookLicenseActivityLifecycle(logger)
     }
@@ -159,22 +164,67 @@ private fun resolveManifestPackageName(): String {
     }
 }
 
-private fun injectSettingsStrings(logger: Logger) {
+private fun loadBundledStrings(resourcePath: String): List<Pair<String, String>> {
+    val stream = CaptionFingerprintMatcher::class.java.classLoader?.getResourceAsStream(resourcePath)
+        ?: return emptyList()
+    val result = mutableListOf<Pair<String, String>>()
+    stream.use { input ->
+        val factory = DocumentBuilderFactory.newInstance()
+        val doc = factory.newDocumentBuilder().parse(input)
+        val nodes = doc.getElementsByTagName("string")
+        for (i in 0 until nodes.length) {
+            val element = nodes.item(i) as? Element ?: continue
+            val name = element.getAttribute("name")?.trim().orEmpty()
+            if (name.isEmpty()) continue
+            result += name to (element.textContent ?: "")
+        }
+    }
+    return result
+}
+
+private fun injectPolyglotStrings(logger: Logger) {
+    val defaultEntries = loadBundledStrings(BUNDLED_STRINGS_DEFAULT)
+    var defaultInjected = 0
     resourceXml("res/values/strings.xml").use { strings ->
         if (strings.resourceOrNull(SETTINGS_TITLE_KEY) == null) {
             strings.root.appendChild("string") {
                 setAttribute("name", SETTINGS_TITLE_KEY)
                 text = "PolyglotYT"
             }
+            defaultInjected++
         }
         if (strings.resourceOrNull(SETTINGS_ENTRY_TITLE_KEY) == null) {
             strings.root.appendChild("string") {
                 setAttribute("name", SETTINGS_ENTRY_TITLE_KEY)
                 text = "PolyglotYT"
             }
+            defaultInjected++
+        }
+        for ((name, value) in defaultEntries) {
+            if (strings.resourceOrNull(name) == null) {
+                strings.root.appendChild("string") {
+                    setAttribute("name", name)
+                    text = value
+                }
+                defaultInjected++
+            }
         }
     }
-    logger.info("[PolyglotYT] Injected polyglot_ settings strings into res/values/strings.xml")
+
+    val zhEntries = loadBundledStrings(BUNDLED_STRINGS_ZH_CN)
+    var zhInjected = 0
+    resourceXmlOrNull("res/values-zh-rCN/strings.xml")?.use { strings ->
+        for ((name, value) in zhEntries) {
+            if (strings.resourceOrNull(name) == null) {
+                strings.root.appendChild("string") {
+                    setAttribute("name", name)
+                    text = value
+                }
+                zhInjected++
+            }
+        }
+    }
+    logger.info("[PolyglotYT] Injected polyglot_ strings (default=$defaultInjected, zh-rCN=$zhInjected)")
 }
 
 private fun injectSettingsEntryXml(logger: Logger, targetPackage: String) {
@@ -379,7 +429,7 @@ private fun guardLifecycleMethod(
 
 private fun logFingerprintAudit(logger: Logger, matches: CaptionFingerprintMatches) {
     val sb = StringBuilder()
-    sb.appendLine("[PolyglotYT] Phase 0.5 Fingerprint Audit (YouTube ${packageMetadata.versionName})")
+    sb.appendLine("[PolyglotYT] Phase 1 Fingerprint Audit (YouTube ${packageMetadata.versionName})")
     sb.appendLine("  [1a] addLineAnchor (1): ${matches.addLineAnchor.signature()}")
     sb.appendLine("  [1b] timelineBuild (1): ${matches.timelineBuild.signature()}")
     sb.appendLine("  [2]  renderText (${matches.renderTextMethods.size}):")
