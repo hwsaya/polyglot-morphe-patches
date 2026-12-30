@@ -1,24 +1,71 @@
 package icu.nullptr.polyglot.patches.youtube
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.packageMetadata
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
+import app.morphe.patcher.patch.resourceXmlOrNull
 import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import java.util.logging.Logger
 
 private const val CAPTION_BRIDGE = "Licu/nullptr/polyglot/extension/CaptionBridge;"
-private const val SETTINGS_ACTIVITY_NAME = "icu.nullptr.polyglot.extension.PolyglotSettingsActivity"
+private const val SETTINGS_HOST_CLASS = "Licu/nullptr/polyglot/extension/PolyglotSettingsHost;"
+private const val LICENSE_ACTIVITY_DESCRIPTOR = "Lcom/google/android/libraries/social/licenses/LicenseActivity;"
+private const val LICENSE_ACTIVITY_CLASS = "com.google.android.libraries.social.licenses.LicenseActivity"
+private const val SETTINGS_INTENT_DATA = "polyglot_settings_intent"
+private const val SETTINGS_ENTRY_KEY = "polyglot_settings_entry"
+private const val SETTINGS_TITLE_KEY = "polyglot_settings_title"
+private const val SETTINGS_ENTRY_TITLE_KEY = "polyglot_settings_entry_title"
+
+private data class LifecycleGuardSpec(
+    val name: String,
+    val parameterTypes: List<String>,
+    val returnType: String,
+    val required: Boolean
+)
+
+private val LICENSE_ACTIVITY_LIFECYCLE_SPECS = listOf(
+    LifecycleGuardSpec("onSaveInstanceState", listOf("Landroid/os/Bundle;"), "V", required = true),
+    LifecycleGuardSpec(
+        "onSaveInstanceState",
+        listOf("Landroid/os/Bundle;", "Landroid/os/PersistableBundle;"),
+        "V",
+        required = false
+    ),
+    LifecycleGuardSpec("onRestoreInstanceState", listOf("Landroid/os/Bundle;"), "V", required = false),
+    LifecycleGuardSpec(
+        "onRestoreInstanceState",
+        listOf("Landroid/os/Bundle;", "Landroid/os/PersistableBundle;"),
+        "V",
+        required = false
+    ),
+    LifecycleGuardSpec("onPostCreate", listOf("Landroid/os/Bundle;"), "V", required = false),
+    LifecycleGuardSpec("onStart", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onResume", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onPostResume", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onPause", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onStop", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onRestart", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onDestroy", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onBackPressed", emptyList(), "V", required = false),
+    LifecycleGuardSpec("onConfigurationChanged", listOf("Landroid/content/res/Configuration;"), "V", required = false),
+    LifecycleGuardSpec("onNewIntent", listOf("Landroid/content/Intent;"), "V", required = false),
+    LifecycleGuardSpec("onOptionsItemSelected", listOf("Landroid/view/MenuItem;"), "Z", required = false)
+)
 
 @Suppress("unused")
 val polyglotCaptionSpikePatch = patch(
-    name = "PolyglotYT Captions (Phase 0 Spike)",
-    description = "Phase 0 spike verification for PolyglotYT bilingual subtitle hooks, " +
-        "PlayerType reflection reading, and standalone PolyglotSettingsActivity injection. " +
+    name = "PolyglotYT Captions (Phase 0.5 Spike)",
+    description = "Phase 0.5 spike verification for PolyglotYT bilingual subtitle hooks, " +
+        "PlayerType reflection reading, and YouTube Settings entry via LicenseActivity hijacking. " +
         "WARNING: Conflicts with the official Morphe Captions patch's bilingual subtitles feature; " +
         "disable bilingual subtitles in official Morphe Captions when patching with both sources."
 ) {
@@ -37,7 +84,10 @@ val polyglotCaptionSpikePatch = patch(
         matches.overlayUpdateMethods.forEach { hookOverlayUpdate(it) }
         matches.trackStateMethods.forEach { hookTrackState(it) }
 
-        injectSettingsActivityManifest(logger)
+        val targetPackage = resolveManifestPackageName()
+        injectSettingsStrings(logger)
+        injectSettingsEntryXml(logger, targetPackage)
+        hookLicenseActivityLifecycle(logger)
     }
 }
 
@@ -103,30 +153,233 @@ private fun hookTrackState(target: MatchedMethod) {
     )
 }
 
-private fun injectSettingsActivityManifest(logger: Logger) {
-    resourceXml("AndroidManifest.xml").use { manifest ->
-        val application = manifest.elements("application").first()
-        val alreadyDeclared = application.children("activity").any {
-            it.attribute("android:name") == SETTINGS_ACTIVITY_NAME
-        }
-        if (!alreadyDeclared) {
-            application.appendChild("activity") {
-                setAttribute("android:name", SETTINGS_ACTIVITY_NAME)
-                setAttribute("android:exported", "false")
-                setAttribute(
-                    "android:configChanges",
-                    "orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
-                )
-                setAttribute("android:theme", "@android:style/Theme.DeviceDefault.NoActionBar")
+private fun resolveManifestPackageName(): String {
+    return resourceXml("AndroidManifest.xml").use { manifest ->
+        manifest.root.attribute("package") ?: "com.google.android.youtube"
+    }
+}
+
+private fun injectSettingsStrings(logger: Logger) {
+    resourceXml("res/values/strings.xml").use { strings ->
+        if (strings.resourceOrNull(SETTINGS_TITLE_KEY) == null) {
+            strings.root.appendChild("string") {
+                setAttribute("name", SETTINGS_TITLE_KEY)
+                text = "PolyglotYT"
             }
-            logger.info("[PolyglotYT] Injected $SETTINGS_ACTIVITY_NAME into AndroidManifest.xml")
+        }
+        if (strings.resourceOrNull(SETTINGS_ENTRY_TITLE_KEY) == null) {
+            strings.root.appendChild("string") {
+                setAttribute("name", SETTINGS_ENTRY_TITLE_KEY)
+                text = "PolyglotYT"
+            }
         }
     }
+    logger.info("[PolyglotYT] Injected polyglot_ settings strings into res/values/strings.xml")
+}
+
+private fun injectSettingsEntryXml(logger: Logger, targetPackage: String) {
+    var injectedCount = 0
+
+    resourceXmlOrNull("res/xml/settings_fragment_cairo.xml")?.use { xml ->
+        val alreadyExists = xml.elements("Preference").any {
+            it.attribute("android:key") == SETTINGS_ENTRY_KEY
+        }
+        if (!alreadyExists) {
+            xml.root.insertChild(0, "PreferenceCategory") {
+                setAttribute("android:title", "@string/$SETTINGS_TITLE_KEY")
+                setAttribute("android:layout", "@layout/preference_group_title")
+                appendChild("Preference") {
+                    setAttribute("android:key", SETTINGS_ENTRY_KEY)
+                    setAttribute("android:title", "@string/$SETTINGS_ENTRY_TITLE_KEY")
+                    setAttribute("android:layout", "@layout/preference_with_icon")
+                    appendChild("intent") {
+                        setAttribute("android:data", SETTINGS_INTENT_DATA)
+                        setAttribute("android:targetClass", LICENSE_ACTIVITY_CLASS)
+                        setAttribute("android:targetPackage", targetPackage)
+                    }
+                }
+            }
+        }
+        injectedCount++
+        logger.info("[PolyglotYT] Injected PolyglotYT settings entry into res/xml/settings_fragment_cairo.xml")
+    }
+
+    resourceXmlOrNull("res/xml/settings_fragment.xml")?.use { xml ->
+        val alreadyExists = xml.elements("Preference").any {
+            it.attribute("android:key") == SETTINGS_ENTRY_KEY
+        }
+        if (!alreadyExists) {
+            xml.root.insertChild(0, "Preference") {
+                setAttribute("android:key", SETTINGS_ENTRY_KEY)
+                setAttribute("android:title", "@string/$SETTINGS_ENTRY_TITLE_KEY")
+                appendChild("intent") {
+                    setAttribute("android:data", SETTINGS_INTENT_DATA)
+                    setAttribute("android:targetClass", LICENSE_ACTIVITY_CLASS)
+                    setAttribute("android:targetPackage", targetPackage)
+                }
+            }
+        }
+        injectedCount++
+        logger.info("[PolyglotYT] Injected PolyglotYT settings entry into res/xml/settings_fragment.xml")
+    }
+
+    if (injectedCount < 1) {
+        throw PatchException(
+            "Settings XML assertion failed: neither res/xml/settings_fragment_cairo.xml nor res/xml/settings_fragment.xml was found"
+        )
+    }
+}
+
+private fun hookLicenseActivityLifecycle(logger: Logger) {
+    val licenseClasses = mutableListOf<ClassDef>()
+    classDefForEach { classDef ->
+        if (classDef.type == LICENSE_ACTIVITY_DESCRIPTOR) {
+            licenseClasses += classDef
+        }
+    }
+
+    if (licenseClasses.size != 1) {
+        throw PatchException(
+            "Single-match assertion failed for LicenseActivity class: expected 1, found ${licenseClasses.size}"
+        )
+    }
+
+    val licenseClass = licenseClasses.single()
+    val superClass = licenseClass.superclass ?: "Landroid/app/Activity;"
+
+    val declaredSummary = licenseClass.methods
+        .filter { it.name != "<init>" && it.name != "<clinit>" }
+        .joinToString { "${it.name}(${it.parameterTypes.joinToString("")})${it.returnType}" }
+    logger.info("[PolyglotYT] LicenseActivity (super=$superClass) declared methods: [$declaredSummary]")
+
+    val onCreateMatches = licenseClass.methods.filter { method ->
+        method.name == "onCreate"
+            && method.returnType == "V"
+            && method.parameterTypes == listOf("Landroid/os/Bundle;")
+            && method.implementation != null
+    }
+    if (onCreateMatches.size != 1) {
+        throw PatchException(
+            "Single-match assertion failed for LicenseActivity.onCreate(Bundle): expected 1, found ${onCreateMatches.size}"
+        )
+    }
+
+    val mutableClass = mutableClassDefBy(licenseClass)
+    val onCreateMethod = mutableClass.methods.first {
+        it.name == "onCreate"
+            && it.returnType == "V"
+            && it.parameterTypes == listOf("Landroid/os/Bundle;")
+    }
+    onCreateMethod.addInstructions(
+        0,
+        """
+            invoke-static { p0 }, $SETTINGS_HOST_CLASS->shouldIntercept(Landroid/app/Activity;)Z
+            move-result t0
+            if-eqz t0, :polyglot_passthrough
+            invoke-super { p0, p1 }, $superClass->onCreate(Landroid/os/Bundle;)V
+            invoke-static { p0, p1 }, $SETTINGS_HOST_CLASS->attach(Landroid/app/Activity;Landroid/os/Bundle;)V
+            return-void
+            :polyglot_passthrough
+            nop
+        """
+    )
+    logger.info("[PolyglotYT] Guarded $LICENSE_ACTIVITY_DESCRIPTOR->onCreate(Landroid/os/Bundle;)V (super=$superClass)")
+
+    for (spec in LICENSE_ACTIVITY_LIFECYCLE_SPECS) {
+        guardLifecycleMethod(mutableClass, superClass, spec, logger)
+    }
+}
+
+private fun guardLifecycleMethod(
+    mutableClass: MutableClass,
+    superClass: String,
+    spec: LifecycleGuardSpec,
+    logger: Logger
+) {
+    val sig = "${spec.name}(${spec.parameterTypes.joinToString("")})${spec.returnType}"
+    val matches = mutableClass.methods.filter { method ->
+        method.name == spec.name
+            && method.parameterTypes == spec.parameterTypes
+            && method.returnType == spec.returnType
+            && method.implementation != null
+    }
+
+    if (matches.isEmpty()) {
+        if (spec.required) {
+            throw PatchException(
+                "Single-match assertion failed for required LicenseActivity.$sig: expected 1, found 0"
+            )
+        }
+        logger.info("[PolyglotYT] Skipped LicenseActivity.$sig (not overridden in target APK)")
+        return
+    }
+
+    if (matches.size != 1) {
+        throw PatchException(
+            "Single-match assertion failed for LicenseActivity.$sig: expected 1, found ${matches.size}"
+        )
+    }
+
+    val targetMethod = matches.single()
+    val paramSig = spec.parameterTypes.joinToString("")
+    val smali = when {
+        spec.name == "onOptionsItemSelected" && spec.returnType == "Z" && spec.parameterTypes.size == 1 -> """
+            const-string t0, "${spec.name}"
+            invoke-static { p0, t0 }, $SETTINGS_HOST_CLASS->shouldGuardLifecycle(Landroid/app/Activity;Ljava/lang/String;)Z
+            move-result t0
+            if-eqz t0, :polyglot_passthrough
+            invoke-static { p0, p1 }, $SETTINGS_HOST_CLASS->onOptionsItemSelected(Landroid/app/Activity;Landroid/view/MenuItem;)Z
+            move-result t0
+            if-eqz t0, :polyglot_super_options
+            const/4 t0, 0x1
+            return t0
+            :polyglot_super_options
+            invoke-super { p0, p1 }, $superClass->${spec.name}($paramSig)${spec.returnType}
+            move-result t0
+            return t0
+            :polyglot_passthrough
+            nop
+        """
+        spec.returnType == "V" && spec.parameterTypes.isEmpty() -> """
+            const-string t0, "${spec.name}"
+            invoke-static { p0, t0 }, $SETTINGS_HOST_CLASS->shouldGuardLifecycle(Landroid/app/Activity;Ljava/lang/String;)Z
+            move-result t0
+            if-eqz t0, :polyglot_passthrough
+            invoke-super { p0 }, $superClass->${spec.name}()V
+            return-void
+            :polyglot_passthrough
+            nop
+        """
+        spec.returnType == "V" && spec.parameterTypes.size == 1 -> """
+            const-string t0, "${spec.name}"
+            invoke-static { p0, t0 }, $SETTINGS_HOST_CLASS->shouldGuardLifecycle(Landroid/app/Activity;Ljava/lang/String;)Z
+            move-result t0
+            if-eqz t0, :polyglot_passthrough
+            invoke-super { p0, p1 }, $superClass->${spec.name}($paramSig)V
+            return-void
+            :polyglot_passthrough
+            nop
+        """
+        spec.returnType == "V" && spec.parameterTypes.size == 2 -> """
+            const-string t0, "${spec.name}"
+            invoke-static { p0, t0 }, $SETTINGS_HOST_CLASS->shouldGuardLifecycle(Landroid/app/Activity;Ljava/lang/String;)Z
+            move-result t0
+            if-eqz t0, :polyglot_passthrough
+            invoke-super { p0, p1, p2 }, $superClass->${spec.name}($paramSig)V
+            return-void
+            :polyglot_passthrough
+            nop
+        """
+        else -> throw PatchException("Unsupported lifecycle guard signature: $sig")
+    }
+
+    targetMethod.addInstructions(0, smali)
+    logger.info("[PolyglotYT] Guarded $LICENSE_ACTIVITY_DESCRIPTOR->$sig (super=$superClass)")
 }
 
 private fun logFingerprintAudit(logger: Logger, matches: CaptionFingerprintMatches) {
     val sb = StringBuilder()
-    sb.appendLine("[PolyglotYT] Phase 0 Fingerprint Audit (YouTube ${packageMetadata.versionName})")
+    sb.appendLine("[PolyglotYT] Phase 0.5 Fingerprint Audit (YouTube ${packageMetadata.versionName})")
     sb.appendLine("  [1a] addLineAnchor (1): ${matches.addLineAnchor.signature()}")
     sb.appendLine("  [1b] timelineBuild (1): ${matches.timelineBuild.signature()}")
     sb.appendLine("  [2]  renderText (${matches.renderTextMethods.size}):")
