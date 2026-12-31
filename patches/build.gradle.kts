@@ -104,6 +104,6 @@ tasks {
     }
 
     publish {
-        dependsOn("generatePatchesList")
+        dependsOn("buildAndroid")
     }
 }

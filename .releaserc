@@ -79,9 +79,11 @@
     [
       "@semantic-release/exec",
       {
-        "successCmd": "git checkout -- gradlew && git add patches-bundle.json \
-          && git commit -m \"chore: Publish v${nextRelease.version} in patches-bundle.json [skip ci]\" \
-          && git pull --rebase --autostash origin ${branch.name} \
+        "successCmd": "git reset HEAD -- . \
+          && git add -f patches-bundle.json \
+          && git checkout -- . \
+          && (git diff --cached --quiet || git commit -m \"chore: Publish v${nextRelease.version} in patches-bundle.json [skip ci]\") \
+          && git pull --rebase origin ${branch.name} \
           && git push origin HEAD:${branch.name}"
       }
     ]
