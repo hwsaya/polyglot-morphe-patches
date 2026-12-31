@@ -666,8 +666,13 @@ object TranslationManager {
             val nonEmptyCount = texts.count { CaptionCue.normalize(it).isNotEmpty() }
             logI(
                 TAG,
-                "[Phase1][Stub] Short-circuited $failureLabel (lines=$nonEmptyCount, src=$sourceLanguage, dst=$targetLanguage, ctx=$context, urgent=$urgent)",
+                "[Phase2][Stub] Short-circuited $failureLabel (lines=$nonEmptyCount, src=$sourceLanguage, dst=$targetLanguage, ctx=$context, urgent=$urgent)",
             )
+            onComplete(true)
+            return true
+        }
+        if (!PolyglotCore.isApiKeyConfigured()) {
+            DegradeNotifier.notifyApiKeyMissing()
             onComplete(true)
             return true
         }
@@ -720,10 +725,18 @@ object TranslationManager {
                         succeeded = true
                         return@execute
                     }
+                    logI(
+                        TAG,
+                        "[Phase2][Real] Dispatching $failureLabel (provider=${PolyglotCore.config.provider}, " +
+                            "model=${PolyglotCore.config.openAiModel}, lines=${uncached.size}, " +
+                            "src=$normalizedSource, dst=$targetLanguage, ctx=$context, urgent=$urgent)",
+                    )
                     succeeded = translateUncached(normalizedSource, uncached)
                 } catch (e: Throwable) {
                     if (isGenerationActive(generation)) {
-                        logW(TAG, "$failureLabel failed, lines=${claimed.size}", e)
+                        val category = classifyError(e)
+                        val safeMsg = sanitizeErrorMessage(e.message)
+                        logW(TAG, "[Phase2][Error][$category] $failureLabel failed (lines=${claimed.size}): $safeMsg")
                     }
                 } finally {
                     claimed.forEach { inFlight.remove(keys.getValue(it)) }
@@ -829,6 +842,29 @@ object TranslationManager {
             "microsoft" -> MicrosoftTranslator
             else -> YouTubeCommentTranslator
         }
+
+    private fun classifyError(error: Throwable): String {
+        if (error is BatchAlignmentException) return "ALIGNMENT_ERROR"
+        if (error is java.net.SocketTimeoutException) return "NETWORK_TIMEOUT"
+        if (error is java.net.UnknownHostException || error is java.net.ConnectException) return "NETWORK_UNAVAILABLE"
+        val msg = error.message.orEmpty()
+        if (msg.contains("API key is not configured", ignoreCase = true)) return "API_KEY_MISSING"
+        if (msg.contains("HTTP 401") || msg.contains("HTTP 403")) return "AUTH_ERROR"
+        if (msg.contains("HTTP 429")) return "RATE_LIMIT"
+        if (msg.contains("HTTP 5")) return "SERVER_ERROR"
+        if (msg.contains("HTTP 4")) return "CLIENT_HTTP_ERROR"
+        if (error is java.io.IOException) return "NETWORK_IO_ERROR"
+        return error.javaClass.simpleName
+    }
+
+    private fun sanitizeErrorMessage(raw: String?): String {
+        if (raw.isNullOrBlank()) return "no_message"
+        return raw
+            .replace(Regex("Bearer\\s+[A-Za-z0-9._\\-]+", RegexOption.IGNORE_CASE), "Bearer ***")
+            .replace(Regex("\\bsk-[A-Za-z0-9_\\-]{8,}\\b"), "sk-***")
+            .replace(Regex("\\s+"), " ")
+            .take(180)
+    }
 
     private fun retryDelayMs(attempt: Int): Long =
         BASE_RETRY_DELAY_MS * (attempt + 1)

@@ -33,7 +33,6 @@ import icu.nullptr.polyglot.translate.ConnectivityTester
 import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.FileLogger
-import icu.nullptr.polyglot.util.HookStatus
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,6 +43,7 @@ internal class SettingsDialogs(
     private val mainHandler: Handler,
     private val onSyncScreen: () -> Unit,
     private val onRefreshSummaries: () -> Unit,
+    private val onPickImportFile: (() -> Unit)? = null,
 ) {
     private val connectivityTestRunning = AtomicBoolean(false)
 
@@ -71,13 +71,10 @@ internal class SettingsDialogs(
         val input = EditText(dialogContext).apply {
             inputType = node.inputType
             if (node.multiLine) {
-                setSingleLine(false)
-                minLines = 6
-                maxLines = 14
-                gravity = Gravity.TOP or Gravity.START
-                isVerticalScrollBarEnabled = true
+                configureMultilineEditText(this, dialogContext, minLineCount = 1)
             } else {
                 setSingleLine(true)
+                maxLines = 1
             }
             setText(node.value())
             setSelection(text?.length ?: 0)
@@ -93,7 +90,10 @@ internal class SettingsDialogs(
             .setNegativeButton(android.R.string.cancel, null)
             .show()
         input.requestFocus()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
     }
 
     fun handleAction(action: SettingsAction) {
@@ -106,16 +106,7 @@ internal class SettingsDialogs(
             SettingsAction.ManagePresets -> openPresetsDialog()
             SettingsAction.ExportConfig -> openExportConfigDialog()
             SettingsAction.ImportConfig -> openImportConfigDialog()
-            SettingsAction.ShowHookStatus -> showHookStatusDialog()
         }
-    }
-
-    private fun showHookStatusDialog() {
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("hook_status_warning_title"))
-            .setMessage(HookStatus.detailMessage())
-            .setPositiveButton(android.R.string.ok, null)
-            .show()
     }
 
     private fun openPresetsDialog() {
@@ -347,7 +338,10 @@ internal class SettingsDialogs(
             .setNegativeButton(android.R.string.cancel, null)
             .show()
         input.requestFocus()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
     }
 
     private fun openRenamePresetDialog(preset: OpenAiPreset) {
@@ -375,7 +369,10 @@ internal class SettingsDialogs(
             .setNegativeButton(android.R.string.cancel, null)
             .show()
         input.requestFocus()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
     }
 
     private fun confirmDeletePreset(preset: OpenAiPreset) {
@@ -411,7 +408,22 @@ internal class SettingsDialogs(
         AlertDialog.Builder(themedDialogContext())
             .setTitle(PolyglotCore.res.getString("export_config_title"))
             .setItems(options) { _, which ->
-                exportConfig(includeSecrets = (which == 1))
+                if (which == 1) {
+                    confirmExportWithSecrets()
+                } else {
+                    exportConfig(includeSecrets = false)
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun confirmExportWithSecrets() {
+        AlertDialog.Builder(themedDialogContext())
+            .setTitle(PolyglotCore.res.getString("export_secret_warning_title"))
+            .setMessage(PolyglotCore.res.getString("export_secret_warning_message"))
+            .setPositiveButton(PolyglotCore.res.getString("export_secret_confirm")) { _, _ ->
+                exportConfig(includeSecrets = true)
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -451,6 +463,26 @@ internal class SettingsDialogs(
         ).apply { isDaemon = true }.start()
     }
 
+    fun importJsonText(raw: String) {
+        ConfigTransfer.importFromJson(raw)
+            .onSuccess { count ->
+                Toast.makeText(
+                    baseContext(),
+                    PolyglotCore.res.getString("import_config_success", count),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                onSyncScreen()
+            }
+            .onFailure { error ->
+                val reason = error.message ?: "Invalid JSON"
+                Toast.makeText(
+                    baseContext(),
+                    PolyglotCore.res.getString("import_config_failed", reason),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+    }
+
     private fun openImportConfigDialog() {
         val dialogContext = themedDialogContext()
         val prefill = ConfigTransfer.readClipboardJsonOrEmpty(baseContext())
@@ -458,44 +490,31 @@ internal class SettingsDialogs(
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setSingleLine(false)
-            minLines = 6
-            maxLines = 14
-            gravity = Gravity.TOP or Gravity.START
-            isVerticalScrollBarEnabled = true
+            configureMultilineEditText(this, dialogContext, minLineCount = 2)
             hint = PolyglotCore.res.getString("import_config_hint")
             if (prefill.isNotEmpty()) {
                 setText(prefill)
                 setSelection(prefill.length)
             }
         }
-        val dialog = AlertDialog.Builder(dialogContext)
+        val builder = AlertDialog.Builder(dialogContext)
             .setTitle(PolyglotCore.res.getString("import_config_title"))
             .setView(wrapInputInContainer(dialogContext, input))
             .setPositiveButton(android.R.string.ok) { _, _ ->
-                val raw = input.text?.toString().orEmpty()
-                ConfigTransfer.importFromJson(raw)
-                    .onSuccess { count ->
-                        Toast.makeText(
-                            baseContext(),
-                            PolyglotCore.res.getString("import_config_success", count),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        onSyncScreen()
-                    }
-                    .onFailure { error ->
-                        val reason = error.message ?: "Invalid JSON"
-                        Toast.makeText(
-                            baseContext(),
-                            PolyglotCore.res.getString("import_config_failed", reason),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
+                importJsonText(input.text?.toString().orEmpty())
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        if (onPickImportFile != null) {
+            builder.setNeutralButton(PolyglotCore.res.getString("import_from_file")) { _, _ ->
+                onPickImportFile.invoke()
+            }
+        }
+        val dialog = builder.show()
         input.requestFocus()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
     }
 
     private fun clearLocalCache() {
@@ -678,6 +697,31 @@ internal class SettingsDialogs(
             android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
         }
         return ContextThemeWrapper(base, themeRes)
+    }
+
+    private fun configureMultilineEditText(
+        input: EditText,
+        context: Context,
+        minLineCount: Int,
+    ) {
+        val dm = context.resources.displayMetrics
+        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val maxLineCount = if (isLandscape) 5 else 10
+        val maxHeightPx = (dm.heightPixels * (if (isLandscape) 0.28f else 0.34f)).roundToInt()
+        input.setSingleLine(false)
+        input.minLines = minLineCount
+        input.maxLines = maxLineCount
+        input.maxHeight = maxHeightPx
+        input.gravity = Gravity.TOP or Gravity.START
+        input.isVerticalScrollBarEnabled = true
+        input.scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+        input.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        input.setOnTouchListener { v, _ ->
+            if (v.canScrollVertically(-1) || v.canScrollVertically(1)) {
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            false
+        }
     }
 
     private fun wrapInputInContainer(context: Context, input: EditText): FrameLayout {

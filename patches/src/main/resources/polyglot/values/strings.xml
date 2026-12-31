@@ -122,6 +122,8 @@
     <string name="polyglot_quick_menu_section_appearance">Subtitle appearance</string>
     <string name="polyglot_quick_menu_section_presets">Model presets</string>
     <string name="polyglot_quick_menu_section_subtitle_mode">Subtitle mode</string>
+    <string name="polyglot_quick_menu_open_settings">Open full settings</string>
+    <string name="polyglot_quick_menu_section_general">Quick controls</string>
     <string name="polyglot_quick_menu_title">PolyglotYT Quick Menu</string>
     <string name="polyglot_request_timeout_title">Request timeout</string>
     <string name="polyglot_retries_count">%1$d retries</string>
@@ -172,4 +174,19 @@
     <string name="polyglot_translation_service">Translation Service</string>
     <string name="polyglot_watch_page_only_enabled">Translate only on watch page</string>
     <string name="polyglot_watch_page_only_enabled_summary">Block feed previews, miniplayer, PiP, and Shorts to save tokens</string>
+    <string name="polyglot_entry_summary_default">Bilingual subtitle translation</string>
+    <string name="polyglot_entry_status_unconfigured">Not configured</string>
+    <string name="polyglot_entry_status_disabled">Disabled</string>
+    <string name="polyglot_onboarding_title">Welcome to PolyglotYT</string>
+    <string name="polyglot_onboarding_message">1. Choose a translation service (Google needs no key; Microsoft &amp; OpenAI-compatible require an API key).\n2. Enter your API key or import an existing 0.4.3 JSON config.\n3. Enable captions on any video to view bilingual subtitles.</string>
+    <string name="polyglot_onboarding_import">Import Config</string>
+    <string name="polyglot_onboarding_skip">Skip</string>
+    <string name="polyglot_onboarding_done">Get Started</string>
+    <string name="polyglot_import_from_file">Choose File</string>
+    <string name="polyglot_export_secret_warning_title">Export Includes API Keys</string>
+    <string name="polyglot_export_secret_warning_message">This export will contain your API keys in plain text. Only store or share it in a secure location.</string>
+    <string name="polyglot_export_secret_confirm">Export Anyway</string>
+    <string name="polyglot_player_toggle_on">PolyglotYT: ON</string>
+    <string name="polyglot_player_toggle_off">PolyglotYT: OFF</string>
+    <string name="polyglot_player_toggle_desc">Toggle bilingual subtitles</string>
 </resources>

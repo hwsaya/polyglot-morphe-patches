@@ -1,10 +1,10 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file. If you are not using semantic release, then on every release regenerate this file by running \"./gradlew generatePatchesList\" and commit patches-list.json with patches-bundle.json",
-  "version": "1.0.0",
+  "version": "0.4.2",
   "patches": [
     {
-      "name": "PolyglotYT Captions (Phase 1 Core)",
-      "description": "Phase 1 core decoupling build for PolyglotYT bilingual subtitles: ports caption pipeline, scheduler, SharedPreferences config, and translation engine (stubbed in Phase 1), with PlayerType reflection reading and LicenseActivity settings host. WARNING: Conflicts with the official Morphe Captions patch's bilingual subtitles feature; disable bilingual subtitles in official Morphe Captions when patching with both sources.",
+      "name": "PolyglotYT Captions",
+      "description": "Adds real-time bilingual subtitle translation to YouTube with OpenAI-compatible, Microsoft Translator, and Google Translate backends, native settings UI, player toggle control, and JSON config import/export. WARNING: Conflicts with the official Morphe Captions patch's bilingual subtitles feature; disable bilingual subtitles in official Morphe Captions when patching with both sources.",
       "default": true,
       "category": null,
       "compatiblePackages": [

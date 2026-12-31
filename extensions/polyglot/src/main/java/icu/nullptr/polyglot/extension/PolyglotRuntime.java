@@ -52,7 +52,7 @@ public final class PolyglotRuntime {
             }
         }
         if (context instanceof Activity && !PolyglotSettingsHost.isPolyglotSettingsActivity((Activity) context)) {
-            PlayerControlsStub.attachToActivity((Activity) context);
+            PlayerControlsController.attachToActivity((Activity) context);
         }
     }
 
@@ -69,7 +69,8 @@ public final class PolyglotRuntime {
             @Override
             public void onActivityResumed(@NonNull Activity activity) {
                 if (!PolyglotSettingsHost.isPolyglotSettingsActivity(activity)) {
-                    PlayerControlsStub.attachToActivity(activity);
+                    PlayerControlsController.attachToActivity(activity);
+                    PlayerControlsController.updateSettingsEntrySubtitle(activity);
                 }
             }
 

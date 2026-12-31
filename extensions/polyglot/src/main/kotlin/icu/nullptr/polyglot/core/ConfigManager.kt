@@ -56,7 +56,14 @@ class ConfigManager(context: Context) {
         "openai_thinking_on_params",
         "{\"reasoning_effort\": \"medium\"}",
     )
-    var prefTestCounter: Int by Pref("phase1_pref_test_counter", 0)
+    var translationStubMode: Boolean by Pref("phase2_translation_stub_mode", false)
+    var onboardingCompleted: Boolean by Pref("onboarding_completed", false)
+
+    fun commitBatch(block: SharedPreferences.Editor.() -> Unit): Boolean {
+        val editor = prefs.edit()
+        editor.block()
+        return editor.commit()
+    }
 
     private inner class Pref<T>(
         private val key: String,

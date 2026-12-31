@@ -121,6 +121,8 @@
     <string name="polyglot_quick_menu_section_appearance">字幕外观</string>
     <string name="polyglot_quick_menu_section_presets">模型预设</string>
     <string name="polyglot_quick_menu_section_subtitle_mode">字幕模式</string>
+    <string name="polyglot_quick_menu_open_settings">打开完整设置</string>
+    <string name="polyglot_quick_menu_section_general">快捷控制</string>
     <string name="polyglot_quick_menu_title">PolyglotYT 快捷菜单</string>
     <string name="polyglot_request_timeout_title">请求超时</string>
     <string name="polyglot_retries_count">%1$d 次</string>
@@ -171,4 +173,19 @@
     <string name="polyglot_translation_service">翻译服务</string>
     <string name="polyglot_watch_page_only_enabled">仅在正式播放页翻译</string>
     <string name="polyglot_watch_page_only_enabled_summary">拦截信息流预览、迷你播放器、画中画与 Shorts，避免误耗 Token</string>
+    <string name="polyglot_entry_summary_default">双语字幕翻译</string>
+    <string name="polyglot_entry_status_unconfigured">未配置</string>
+    <string name="polyglot_entry_status_disabled">已关闭</string>
+    <string name="polyglot_onboarding_title">欢迎使用 PolyglotYT</string>
+    <string name="polyglot_onboarding_message">1. 选择翻译服务商（Google 免 Key；Microsoft 与 OpenAI 兼容服务需填写 API Key）。\n2. 填写 API Key，或直接导入 0.4.3 导出的 JSON 配置。\n3. 播放视频并开启字幕即可查看双语效果。</string>
+    <string name="polyglot_onboarding_import">导入配置</string>
+    <string name="polyglot_onboarding_skip">跳过</string>
+    <string name="polyglot_onboarding_done">开始使用</string>
+    <string name="polyglot_import_from_file">选择文件</string>
+    <string name="polyglot_export_secret_warning_title">导出包含 API Key</string>
+    <string name="polyglot_export_secret_warning_message">本次导出将包含明文 API Key，请妥善保管文件与剪贴板内容，切勿公开分享。</string>
+    <string name="polyglot_export_secret_confirm">确认导出</string>
+    <string name="polyglot_player_toggle_on">PolyglotYT：已开启</string>
+    <string name="polyglot_player_toggle_off">PolyglotYT：已关闭</string>
+    <string name="polyglot_player_toggle_desc">切换双语字幕</string>
 </resources>

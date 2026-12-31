@@ -11,7 +11,6 @@ import icu.nullptr.polyglot.settings.SettingsOptions
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.DegradeNotifier
 import icu.nullptr.polyglot.util.FileLogger
-import icu.nullptr.polyglot.util.HookStatus
 import icu.nullptr.polyglot.captions.CaptionPipeline
 
 internal object CustomSettingsNodes {
@@ -30,18 +29,6 @@ internal object CustomSettingsNodes {
 
     private fun isSingleLineMode(): Boolean =
         isOpenAi() && PolyglotCore.config.openAiTranslationMode == ConfigManager.TRANSLATION_MODE_SINGLE_LINE
-
-    fun hookWarningNodes(): List<SettingsNode> =
-        listOf(
-            ActionSettingsNode(
-                key = "$ENTRY_KEY.hook_status_warning",
-                title = PolyglotCore.res.getString("hook_status_warning_title"),
-                icon = SettingsIcon.Warning,
-                visible = { HookStatus.hasFailures() },
-                summary = { HookStatus.warningSummary() },
-                action = SettingsAction.ShowHookStatus,
-            ),
-        )
 
     fun serviceScreen(): SettingsScreenNode =
         SettingsScreenNode(
@@ -81,7 +68,7 @@ internal object CustomSettingsNodes {
                     icon = SettingsIcon.ApiKey,
                     visible = { PolyglotCore.config.provider == ConfigManager.PROVIDER_MICROSOFT },
                     inputType = InputType.TYPE_CLASS_TEXT or
-                        InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                        InputType.TYPE_TEXT_VARIATION_PASSWORD or
                         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
                     value = { PolyglotCore.config.microsoftApiKey },
                     summary = { SettingsOptions.secretSummary(PolyglotCore.config.microsoftApiKey) },
@@ -122,7 +109,7 @@ internal object CustomSettingsNodes {
                     icon = SettingsIcon.ApiKey,
                     visible = ::isOpenAi,
                     inputType = InputType.TYPE_CLASS_TEXT or
-                        InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                        InputType.TYPE_TEXT_VARIATION_PASSWORD or
                         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
                     value = { PolyglotCore.config.openAiApiKey },
                     summary = { SettingsOptions.secretSummary(PolyglotCore.config.openAiApiKey) },

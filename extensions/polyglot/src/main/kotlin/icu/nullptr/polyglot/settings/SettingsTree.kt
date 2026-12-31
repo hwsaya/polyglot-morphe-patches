@@ -11,7 +11,6 @@ internal object PolyglotSettingsTree {
             key = "$ENTRY_KEY.screen",
             title = ENTRY_TITLE,
             children = buildList {
-                addAll(CustomSettingsNodes.hookWarningNodes())
                 add(
                     SwitchSettingsNode(
                         key = "$ENTRY_KEY.enabled",
@@ -109,7 +108,6 @@ internal enum class SettingsAction {
     ManagePresets,
     ExportConfig,
     ImportConfig,
-    ShowHookStatus,
 }
 
 internal fun SettingsNode.summary(): CharSequence? =

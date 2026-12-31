@@ -14,6 +14,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -27,12 +28,15 @@ object CaptionPipeline {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rendererStates = WeakHashMap<Any, RendererState>()
     private val originalHorizontalPaddings = WeakHashMap<View, Pair<Int, Int>>()
+    private val renderMethodCache = ConcurrentHashMap<String, Method>()
     private val rendererSequence = AtomicLong(0L)
     private val applyingTranslatedText = ThreadLocal.withInitial { false }
 
     private val timelineCuesExtracted = AtomicInteger(0)
     private val overlayCuesExtracted = AtomicInteger(0)
     private val renderQueries = AtomicInteger(0)
+    private val renderReplaced = AtomicInteger(0)
+    private val asyncApplied = AtomicInteger(0)
     private val trackUpdates = AtomicInteger(0)
     private val asyncApplySkippedByPlayerMode = AtomicInteger(0)
 
@@ -55,29 +59,35 @@ object CaptionPipeline {
         logObservedCueCount(cues.size, source = "timeline")
         logI(
             TAG,
-            "[Phase1][Timeline] extracted=${cues.size} totalObserved=${session.observedCueCount()} " +
+            "[Phase2][Timeline] extracted=${cues.size} totalObserved=${session.observedCueCount()} " +
                 "hasTimeline=${TranslationScheduler.hasTimeline()}",
         )
     }
 
     @JvmStatic
-    fun onCaptionRenderText(view: View?, text: CharSequence?) {
-        if (!PolyglotCore.isInitialized()) return
-        if (applyingTranslatedText.get() == true) return
-        if (view == null || text == null) return
+    fun onCaptionRenderText(view: View?, text: CharSequence?, methodName: String?): CharSequence? {
+        if (applyingTranslatedText.get() == true) {
+            return text
+        }
+        if (!PolyglotCore.isInitialized() || view == null || text == null) {
+            return text
+        }
         if (!PolyglotCore.config.enabled) {
             restoreSubtitleHorizontalPadding(view)
-            return
+            return text
         }
         if (!view.javaClass.hasInstanceFieldAssignableTo(Editable::class.java)) {
-            return
+            return text
         }
         if (!PlayerModeGuard.isTranslationAllowed(view, "render")) {
             restoreSubtitleHorizontalPadding(view)
-            return
+            return text
         }
+        applySubtitleHorizontalPadding(view)
         val normalizedOriginal = CaptionCue.normalize(text.toString())
-        if (normalizedOriginal.isEmpty()) return
+        if (normalizedOriginal.isEmpty()) {
+            return text
+        }
         renderQueries.incrementAndGet()
         if (session.observeRenderedText(text)) {
             logV(TAG, "Observed rendered caption text, length=${normalizedOriginal.length}")
@@ -87,9 +97,10 @@ object CaptionPipeline {
             session,
             ::refreshVisibleRenderers,
         )
+        val resolvedMethod = resolveRenderMethod(view.javaClass, methodName)
         rememberRendererState(
             renderer = view,
-            method = null,
+            method = resolvedMethod,
             normalizedText = normalizedOriginal,
             cueText = matched?.cue?.normalizedText(),
             cueIndex = matched?.index,
@@ -97,13 +108,68 @@ object CaptionPipeline {
         if (matched != null) {
             val cueText = matched.cue.normalizedText()
             val translated = session.translationFor(cueText)
+            if (!translated.isNullOrBlank()) {
+                val replacement = replacementForTranslatedCue(
+                    cueText = cueText,
+                    renderedFragment = normalizedOriginal,
+                    translated = translated,
+                )
+                renderReplaced.incrementAndGet()
+                AlignDiag.log {
+                    "render decision=matched_cue cueIndex=${matched.index} " +
+                        "frag=${AlignDiag.textSummary(normalizedOriginal)} " +
+                        "cue=${AlignDiag.textSummary(cueText)} " +
+                        "trans=${AlignDiag.textSummary(translated)} " +
+                        "action=${if (replacement.isEmpty()) "blank" else "block"}"
+                }
+                return replacement
+            }
             AlignDiag.log {
-                "render phase1_observe cueIndex=${matched.index} " +
-                    "hasTranslation=${!translated.isNullOrBlank()} " +
+                "render decision=matched_pending cueIndex=${matched.index} " +
                     "frag=${AlignDiag.textSummary(normalizedOriginal)} " +
-                    "cue=${AlignDiag.textSummary(cueText)}"
+                    "cue=${AlignDiag.textSummary(cueText)} action=passthrough"
+            }
+            return text
+        }
+        val formatted = formatCaption(text)
+        if (formatted !== text && formatted.toString() != text.toString()) {
+            renderReplaced.incrementAndGet()
+            AlignDiag.log {
+                "render decision=exact_fallback cueIndex=null " +
+                    "frag=${AlignDiag.textSummary(normalizedOriginal)} action=block"
+            }
+            return formatted
+        }
+        val nearStartMs = TranslationScheduler.currentPlaybackMs()
+        val lookup = session.findTranslatedCueContaining(
+            fragment = normalizedOriginal,
+            nearStartMs = nearStartMs,
+        )
+        lookup.match?.let { translation ->
+            val replacement = replacementForTranslatedCue(
+                cueText = translation.original,
+                renderedFragment = normalizedOriginal,
+                translated = translation.translated,
+            )
+            renderReplaced.incrementAndGet()
+            AlignDiag.log {
+                "render decision=containing_fallback cueIndex=null nearMs=$nearStartMs " +
+                    "candidates=${lookup.candidateCount} " +
+                    "frag=${AlignDiag.textSummary(normalizedOriginal)} " +
+                    "cue=${AlignDiag.textSummary(translation.original)} " +
+                    "trans=${AlignDiag.textSummary(translation.translated)} " +
+                    "action=${if (replacement.isEmpty()) "blank" else "block"}"
+            }
+            return replacement
+        }
+        if (lookup.ambiguous) {
+            AlignDiag.log {
+                "render decision=containing_ambiguous cueIndex=null nearMs=$nearStartMs " +
+                    "candidates=${lookup.candidateCount} " +
+                    "frag=${AlignDiag.textSummary(normalizedOriginal)} action=passthrough"
             }
         }
+        return text
     }
 
     @JvmStatic
@@ -133,7 +199,7 @@ object CaptionPipeline {
         )
         logD(
             TAG,
-            "[Phase1][TrackState] lang=${CaptionLanguageState.currentSourceLanguage()} " +
+            "[Phase2][TrackState] lang=${CaptionLanguageState.currentSourceLanguage()} " +
                 "videoChanged=${update.videoChanged} langChanged=${update.languageChanged} " +
                 "disabled=${update.captionsDisabled} clear=$shouldClearRenderers",
         )
@@ -201,6 +267,8 @@ object CaptionPipeline {
         return "timelineCues=${timelineCuesExtracted.get()}, " +
             "overlayCues=${overlayCuesExtracted.get()}, " +
             "renderQueries=${renderQueries.get()}, " +
+            "replaced=${renderReplaced.get()}, " +
+            "asyncApplied=${asyncApplied.get()}, " +
             "trackUpdates=${trackUpdates.get()}, " +
             "observed=${session.observedCueCount()}, " +
             "lang=${CaptionLanguageState.currentSourceLanguage()}, " +
@@ -211,6 +279,26 @@ object CaptionPipeline {
     fun formatCaption(original: CharSequence?): CharSequence {
         val translated = session.translationFor(original?.toString())
         return BilingualFormatter.format(original, translated)
+    }
+
+    private fun resolveRenderMethod(clazz: Class<*>, methodName: String?): Method? {
+        if (methodName.isNullOrBlank()) return null
+        val cacheKey = "${clazz.name}#$methodName"
+        renderMethodCache[cacheKey]?.let { return it }
+        var current: Class<*>? = clazz
+        while (current != null) {
+            val found = runCatching {
+                current.getDeclaredMethod(methodName, CharSequence::class.java).apply {
+                    isAccessible = true
+                }
+            }.getOrNull()
+            if (found != null) {
+                renderMethodCache[cacheKey] = found
+                return found
+            }
+            current = current.superclass
+        }
+        return null
     }
 
     private inline fun <T> withApplyingTranslatedText(block: () -> T): T {
@@ -268,6 +356,7 @@ object CaptionPipeline {
         val normalized = CaptionCue.normalize(original)
         if (normalized.isEmpty()) return
         mainHandler.post {
+            if (!PolyglotCore.config.enabled) return@post
             val now = System.currentTimeMillis()
             val snapshot = synchronized(rendererStates) {
                 rendererStates.entries
@@ -285,6 +374,10 @@ object CaptionPipeline {
                 state.normalizedText == normalized && isCueCompatible(state)
             }
             if (exactTargets.isNotEmpty()) {
+                AlignDiag.log {
+                    "refresh mode=exact source=$source cueIndices=$cueIndices targets=${exactTargets.size} " +
+                        "orig=${AlignDiag.textSummary(normalized)}"
+                }
                 for ((renderer, state) in exactTargets) {
                     val method = state.method ?: continue
                     if (!PlayerModeGuard.isTranslationAllowed(renderer as? View, "async_apply")) {
@@ -303,6 +396,10 @@ object CaptionPipeline {
                 }
                 .sortedBy { (_, state) -> state.sequence }
             if (coveredTargets.isEmpty()) return@post
+            AlignDiag.log {
+                "refresh mode=covered source=$source cueIndices=$cueIndices targets=${coveredTargets.size} " +
+                    "orig=${AlignDiag.textSummary(normalized)}"
+            }
             for ((renderer, state) in coveredTargets.dropLast(1)) {
                 val method = state.method ?: continue
                 if (!PlayerModeGuard.isTranslationAllowed(renderer as? View, "async_apply")) {
@@ -367,6 +464,7 @@ object CaptionPipeline {
             }
         }.onSuccess {
             if (text.isNotEmpty()) {
+                asyncApplied.incrementAndGet()
                 logV(TAG, "Refreshed visible caption from $source, length=$originalLength")
             }
         }.onFailure { e ->

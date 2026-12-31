@@ -341,49 +341,107 @@ object ConfigTransfer {
 
     fun importFromJson(raw: String): Result<Int> =
         runCatching {
-            val root = JsonParser.parseString(raw.trim()).asJsonObject
-            val cfg = PolyglotCore.config
+            val trimmed = raw.trim()
+            require(trimmed.isNotEmpty()) { "Empty JSON input" }
+            val parsed = JsonParser.parseString(trimmed)
+            require(parsed != null && parsed.isJsonObject) { "Root must be a JSON object" }
+            val root = parsed.asJsonObject
+
+            val enabled = root.optBoolOrNull("enabled")
+            val provider = root.optStringOrNull("provider")?.also { p ->
+                require(
+                    p == ConfigManager.PROVIDER_GOOGLE ||
+                        p == ConfigManager.PROVIDER_MICROSOFT ||
+                        p == ConfigManager.PROVIDER_OPENAI,
+                ) { "Unsupported provider: $p" }
+            }
+            val targetLanguage = root.optStringOrNull("targetLanguage")
+            val skipLanguages = root.optStringOrNull("skipLanguages")
+            val subtitleMode = root.optStringOrNull("subtitleMode")
+            val bilingualStyleEnabled = root.optBoolOrNull("bilingualStyleEnabled")
+            val subtitleCenterAlignEnabled = root.optBoolOrNull("subtitleCenterAlignEnabled")
+            val watchPageOnlyEnabled = root.optBoolOrNull("watchPageOnlyEnabled")
+            val requestTimeoutMs = root.optIntOrNull("requestTimeoutMs")?.coerceAtLeast(3_000)
+            val maxRetries = root.optIntOrNull("maxRetries")?.coerceIn(0, 5)
+            val microsoftEndpoint = root.optStringOrNull("microsoftEndpoint")
+            val microsoftApiKey = root.optStringOrNull("microsoftApiKey")
+            val microsoftRegion = root.optStringOrNull("microsoftRegion")
+            val openAiEndpoint = root.optStringOrNull("openAiEndpoint")
+            val openAiApiKey = root.optStringOrNull("openAiApiKey")
+            val openAiModel = root.optStringOrNull("openAiModel")
+            val openAiTranslationMode = root.optStringOrNull("openAiTranslationMode")
+            val probeLines = root.optIntOrNull("probeLines")?.coerceIn(0, 10)
+            val debounceMs = root.optLongOrNull("debounceMs")?.coerceAtLeast(0L)
+            val batchSize = root.optIntOrNull("batchSize")?.coerceIn(5, 50)
+            val prefetchChunks = root.optIntOrNull("prefetchChunks")?.coerceIn(0, 3)
+            val localCacheEnabled = root.optBoolOrNull("localCacheEnabled")
+            val debugLogEnabled = root.optBoolOrNull("debugLogEnabled")
+            val openAiTemperature = root.optStringOrNull("openAiTemperature")
+            val glossaryEnabled = root.optBoolOrNull("glossaryEnabled")
+            val glossaryText = root.optStringOrNull("glossaryText")
+            val dailyTokenBudget = root.optLongOrNull("dailyTokenBudget")?.coerceAtLeast(0L)
+            val openAiSystemPrompt = root.optStringOrNull("openAiSystemPrompt")
+            val openAiUserPrompt = root.optStringOrNull("openAiUserPrompt")
+            val openAiBatchPrompt = root.optStringOrNull("openAiBatchPrompt")
+            val openAiThinking = root.optStringOrNull("openAiThinking")
+            val openAiThinkingOffParams = root.optStringOrNull("openAiThinkingOffParams")
+            val openAiThinkingOnParams = root.optStringOrNull("openAiThinkingOnParams")
+            val mergedPresetsJson = root.get("openAiPresets")
+                ?.takeIf { it.isJsonArray }
+                ?.asJsonArray
+                ?.let { mergeImportedPresets(it).toString() }
+
             var applied = 0
-            root.optBoolOrNull("enabled")?.let { cfg.enabled = it; applied++ }
-            root.optStringOrNull("provider")?.let { cfg.provider = it; applied++ }
-            root.optStringOrNull("targetLanguage")?.let { cfg.targetLanguage = it; applied++ }
-            root.optStringOrNull("skipLanguages")?.let { cfg.skipLanguages = it; applied++ }
-            root.optStringOrNull("subtitleMode")?.let { cfg.subtitleMode = it; applied++ }
-            root.optBoolOrNull("bilingualStyleEnabled")?.let { cfg.bilingualStyleEnabled = it; applied++ }
-            root.optBoolOrNull("subtitleCenterAlignEnabled")?.let { cfg.subtitleCenterAlignEnabled = it; applied++ }
-            root.optBoolOrNull("watchPageOnlyEnabled")?.let { cfg.watchPageOnlyEnabled = it; applied++ }
-            root.optIntOrNull("requestTimeoutMs")?.let { cfg.requestTimeoutMs = it; applied++ }
-            root.optIntOrNull("maxRetries")?.let { cfg.maxRetries = it; applied++ }
-            root.optStringOrNull("microsoftEndpoint")?.let { cfg.microsoftEndpoint = it; applied++ }
-            root.optStringOrNull("microsoftApiKey")?.let { cfg.microsoftApiKey = it; applied++ }
-            root.optStringOrNull("microsoftRegion")?.let { cfg.microsoftRegion = it; applied++ }
-            root.optStringOrNull("openAiEndpoint")?.let { cfg.openAiEndpoint = it; applied++ }
-            root.optStringOrNull("openAiApiKey")?.let { cfg.openAiApiKey = it; applied++ }
-            root.optStringOrNull("openAiModel")?.let { cfg.openAiModel = it; applied++ }
-            root.optStringOrNull("openAiTranslationMode")?.let { cfg.openAiTranslationMode = it; applied++ }
-            root.optIntOrNull("probeLines")?.let { cfg.probeLines = it; applied++ }
-            root.optLongOrNull("debounceMs")?.let { cfg.debounceMs = it; applied++ }
-            root.optIntOrNull("batchSize")?.let { cfg.batchSize = it; applied++ }
-            root.optIntOrNull("prefetchChunks")?.let { cfg.prefetchChunks = it; applied++ }
-            root.optBoolOrNull("localCacheEnabled")?.let { cfg.localCacheEnabled = it; applied++ }
-            root.optBoolOrNull("debugLogEnabled")?.let { cfg.debugLogEnabled = it; applied++ }
-            root.optStringOrNull("openAiTemperature")?.let { cfg.openAiTemperature = it; applied++ }
-            root.optBoolOrNull("glossaryEnabled")?.let { cfg.glossaryEnabled = it; applied++ }
-            root.optStringOrNull("glossaryText")?.let { cfg.glossaryText = it; applied++ }
-            root.optLongOrNull("dailyTokenBudget")?.let { cfg.dailyTokenBudget = it.coerceAtLeast(0L); applied++ }
-            root.optStringOrNull("openAiSystemPrompt")?.let { cfg.openAiSystemPrompt = it; applied++ }
-            root.optStringOrNull("openAiUserPrompt")?.let { cfg.openAiUserPrompt = it; applied++ }
-            root.optStringOrNull("openAiBatchPrompt")?.let { cfg.openAiBatchPrompt = it; applied++ }
-            root.optStringOrNull("openAiThinking")?.let { cfg.openAiThinking = it; applied++ }
-            root.optStringOrNull("openAiThinkingOffParams")?.let { cfg.openAiThinkingOffParams = it; applied++ }
-            root.optStringOrNull("openAiThinkingOnParams")?.let { cfg.openAiThinkingOnParams = it; applied++ }
-            root.get("openAiPresets")?.takeIf { it.isJsonArray }?.asJsonArray?.let { incomingPresets ->
-                cfg.openAiPresetsJson = mergeImportedPresets(incomingPresets).toString()
-                applied++
+            val cfg = PolyglotCore.config
+            val committed = cfg.commitBatch {
+                enabled?.let { putBoolean("enabled", it); applied++ }
+                provider?.let { putString("translator_provider", it); applied++ }
+                targetLanguage?.let { putString("target_language", it); applied++ }
+                skipLanguages?.let { putString("skip_languages", it); applied++ }
+                subtitleMode?.let { putString("bilingual_order", it); applied++ }
+                bilingualStyleEnabled?.let { putBoolean("bilingual_style_enabled", it); applied++ }
+                subtitleCenterAlignEnabled?.let { putBoolean("subtitle_center_align_enabled", it); applied++ }
+                watchPageOnlyEnabled?.let { putBoolean("watch_page_only_enabled", it); applied++ }
+                requestTimeoutMs?.let { putInt("request_timeout_ms", it); applied++ }
+                maxRetries?.let { putInt("max_retries", it); applied++ }
+                microsoftEndpoint?.let { putString("microsoft_endpoint", it); applied++ }
+                microsoftApiKey?.let { putString("microsoft_api_key", it); applied++ }
+                microsoftRegion?.let { putString("microsoft_region", it); applied++ }
+                openAiEndpoint?.let { putString("openai_endpoint", it); applied++ }
+                openAiApiKey?.let { putString("openai_api_key", it); applied++ }
+                openAiModel?.let { putString("openai_model", it); applied++ }
+                openAiTranslationMode?.let { putString("openai_translation_mode", it); applied++ }
+                probeLines?.let { putInt("probe_lines", it); applied++ }
+                debounceMs?.let { putLong("debounce_ms", it); applied++ }
+                batchSize?.let { putInt("batch_size", it); applied++ }
+                prefetchChunks?.let { putInt("prefetch_chunks", it); applied++ }
+                localCacheEnabled?.let { putBoolean("local_cache_enabled", it); applied++ }
+                debugLogEnabled?.let { putBoolean("debug_log_enabled", it); applied++ }
+                openAiTemperature?.let { putString("openai_temperature", it); applied++ }
+                glossaryEnabled?.let { putBoolean("glossary_enabled", it); applied++ }
+                glossaryText?.let { putString("glossary_text", it); applied++ }
+                dailyTokenBudget?.let { putLong("daily_token_budget", it); applied++ }
+                openAiSystemPrompt?.let { putString("openai_system_prompt", it); applied++ }
+                openAiUserPrompt?.let { putString("openai_user_prompt", it); applied++ }
+                openAiBatchPrompt?.let { putString("openai_batch_prompt", it); applied++ }
+                openAiThinking?.let { putString("openai_thinking", it); applied++ }
+                openAiThinkingOffParams?.let { putString("openai_thinking_off_params", it); applied++ }
+                openAiThinkingOnParams?.let { putString("openai_thinking_on_params", it); applied++ }
+                mergedPresetsJson?.let { putString("openai_presets_json", it); applied++ }
             }
             require(applied > 0) { "No valid configuration fields found" }
+            require(committed) { "SharedPreferences commit failed" }
+            if (provider != null) {
+                require(cfg.provider == provider) { "Post-import read-back mismatch for provider" }
+            }
+            if (targetLanguage != null) {
+                require(cfg.targetLanguage == targetLanguage) { "Post-import read-back mismatch for targetLanguage" }
+            }
+            if (openAiModel != null) {
+                require(cfg.openAiModel == openAiModel) { "Post-import read-back mismatch for openAiModel" }
+            }
             TranslationScheduler.onConfigChanged()
-            logI(TAG, "Imported $applied configuration field(s)")
+            logI(TAG, "Imported $applied configuration field(s) (read-back verified)")
             applied
         }
 
