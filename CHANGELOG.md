@@ -10,6 +10,12 @@
 
 * align release metadata for v0.4.3 ([9c3ecbc](https://github.com/hwsaya/polyglot-morphe-patches/commit/9c3ecbc7ed42617af8256672cd6a0e7c1355b459))
 
+## [0.4.3](https://github.com/hwsaya/polyglot-morphe-patches/compare/v0.4.2...v0.4.3) (2026-12-31)
+
+### 🐛 Bug Fixes
+
+* align release metadata for v0.4.3 ([9c3ecbc](https://github.com/hwsaya/polyglot-morphe-patches/commit/9c3ecbc7ed42617af8256672cd6a0e7c1355b459))
+
 ## 1.0.0 (2026-12-31)
 
 ### ✨ New Features
