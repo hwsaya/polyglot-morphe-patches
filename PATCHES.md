@@ -10,6 +10,6 @@
 
 | Patch | Details |
 |---|---|
-| **PolyglotYT Captions (Phase 1 Core)** | Phase 1 core decoupling build for PolyglotYT bilingual subtitles: ports caption pipeline, scheduler, SharedPreferences config, and translation engine (stubbed in Phase 1), with PlayerType reflection reading and LicenseActivity settings host. WARNING: Conflicts with the official Morphe Captions patch's bilingual subtitles feature; disable bilingual subtitles in official Morphe Captions when patching with both sources. |
+| **PolyglotYT Captions** | Adds real-time bilingual subtitle translation to YouTube with OpenAI-compatible, Microsoft Translator, and Google Translate backends, native settings UI, player toggle control, and JSON config import/export. WARNING: Conflicts with the official Morphe Captions patch's bilingual subtitles feature; disable bilingual subtitles in official Morphe Captions when patching with both sources. |
 
 ---
