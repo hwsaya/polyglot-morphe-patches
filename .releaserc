@@ -79,7 +79,7 @@
     [
       "@semantic-release/exec",
       {
-        "successCmd": "git config core.fileMode false && git reset HEAD -- . && git add -f patches-bundle.json && (git stash push --keep-index -m release-tmp || true) && (git diff --cached --quiet || git commit -m \"chore: Publish v${nextRelease.version} in patches-bundle.json [skip ci]\") && git checkout -- . && git pull --rebase origin ${branch.name} && git push origin HEAD:${branch.name}"
+        "successCmd": "git config core.fileMode false && ATTR=$(git rev-parse --git-path info/attributes) && mkdir -p \"$(dirname \"$ATTR\")\" && (grep -qxF 'gradlew.bat -text' \"$ATTR\" 2>/dev/null || printf '\ngradlew.bat -text\n' >> \"$ATTR\") && git reset HEAD -- . && git add -f patches-bundle.json && git checkout -- . && (git diff --cached --quiet || git commit -m \"chore: Publish v${nextRelease.version} in patches-bundle.json [skip ci]\") && git pull --rebase origin ${branch.name} && git push origin HEAD:${branch.name}"
       }
     ]
   ]
