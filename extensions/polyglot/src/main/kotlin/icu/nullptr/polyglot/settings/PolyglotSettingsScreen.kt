@@ -51,6 +51,12 @@ object PolyglotSettingsScreen {
     private var activeDialogs: SettingsDialogs? = null
 
     @Volatile
+    private var activeOnboardingDialog: AlertDialog? = null
+
+    @Volatile
+    private var activeBackCallback: Any? = null
+
+    @Volatile
     private var onboardingShownInSession: Boolean = false
 
     @JvmStatic
@@ -61,6 +67,7 @@ object PolyglotSettingsScreen {
         val headerBg = if (isNight) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt()
         val primaryText = if (isNight) 0xFFFFFFFF.toInt() else 0xFF0F0F0F.toInt()
 
+        @Suppress("DEPRECATION")
         activity.window?.let { window ->
             window.statusBarColor = bgColor
             window.navigationBarColor = bgColor
@@ -140,7 +147,12 @@ object PolyglotSettingsScreen {
             mainHandler = mainHandler,
             onSyncScreen = { syncScreen() },
             onRefreshSummaries = { syncScreen() },
-            onPickImportFile = { launchImportFilePicker(activity) },
+            onPickImportFile = {
+                val target = activeActivityRef?.get()
+                if (target != null && isActivityAlive(target)) {
+                    launchImportFilePicker(target)
+                }
+            },
         )
 
         if (savedInstanceState == null && screenKeyStack.isEmpty()) {
@@ -154,22 +166,63 @@ object PolyglotSettingsScreen {
         maybeShowOnboarding(activity)
     }
 
+    @JvmStatic
+    fun detach(activity: Activity) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { detach(activity) }
+            return
+        }
+        if (activeActivityRef?.get() !== activity) {
+            return
+        }
+        runCatching { activeOnboardingDialog?.dismiss() }
+        activeOnboardingDialog = null
+        runCatching { activeDialogs?.dismissActiveDialog() }
+        unregisterPredictiveBack(activity)
+        activeDialogs = null
+        activeListContainer = null
+        activeHeaderTitle = null
+        activeActivityRef = null
+        if (!activity.isChangingConfigurations && activity.isFinishing) {
+            screenKeyStack.clear()
+            onboardingShownInSession = false
+        }
+    }
+
     private fun registerPredictiveBack(activity: Activity) {
         if (Build.VERSION.SDK_INT >= 33) {
             runCatching {
-                activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                ) {
+                val callback = android.window.OnBackInvokedCallback {
                     if (!handleBackPressed(activity)) {
                         activity.finish()
                     }
                 }
+                activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback,
+                )
+                activeBackCallback = callback
+            }
+        }
+    }
+
+    private fun unregisterPredictiveBack(activity: Activity) {
+        val cb = activeBackCallback ?: return
+        activeBackCallback = null
+        if (Build.VERSION.SDK_INT >= 33) {
+            runCatching {
+                activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(
+                    cb as android.window.OnBackInvokedCallback,
+                )
             }
         }
     }
 
     @JvmStatic
     fun handleBackPressed(activity: Activity): Boolean {
+        if (!isActivityAlive(activity)) {
+            return false
+        }
         if (screenKeyStack.size > 1) {
             screenKeyStack.removeAt(screenKeyStack.lastIndex)
             syncScreen()
@@ -183,6 +236,9 @@ object PolyglotSettingsScreen {
     fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQUEST_CODE_IMPORT_CONFIG) {
             return false
+        }
+        if (!isActivityAlive(activity)) {
+            return true
         }
         if (resultCode != Activity.RESULT_OK || data == null) {
             return true
@@ -219,7 +275,7 @@ object PolyglotSettingsScreen {
     }
 
     private fun maybeShowOnboarding(activity: Activity) {
-        if (!PolyglotCore.isInitialized()) return
+        if (!PolyglotCore.isInitialized() || !isActivityAlive(activity)) return
         if (PolyglotCore.config.onboardingCompleted || onboardingShownInSession) return
         onboardingShownInSession = true
         val themeRes = if (isNightMode(activity)) {
@@ -227,7 +283,7 @@ object PolyglotSettingsScreen {
         } else {
             android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
         }
-        AlertDialog.Builder(android.view.ContextThemeWrapper(activity, themeRes))
+        val dialog = AlertDialog.Builder(android.view.ContextThemeWrapper(activity, themeRes))
             .setTitle(PolyglotCore.res.getString("onboarding_title"))
             .setMessage(PolyglotCore.res.getString("onboarding_message"))
             .setPositiveButton(PolyglotCore.res.getString("onboarding_done")) { _, _ ->
@@ -245,11 +301,19 @@ object PolyglotSettingsScreen {
             .setOnCancelListener {
                 PolyglotCore.config.onboardingCompleted = true
             }
-            .show()
+            .create()
+        dialog.setOnDismissListener {
+            if (activeOnboardingDialog === dialog) {
+                activeOnboardingDialog = null
+            }
+        }
+        activeOnboardingDialog = dialog
+        dialog.show()
     }
 
     private fun syncScreen() {
         val activity = activeActivityRef?.get() ?: return
+        if (!isActivityAlive(activity)) return
         val container = activeListContainer ?: return
         if (!PolyglotCore.isInitialized()) return
 
@@ -461,6 +525,9 @@ object PolyglotSettingsScreen {
             view.setBackgroundResource(out.resourceId)
         }
     }
+
+    private fun isActivityAlive(activity: Activity): Boolean =
+        !activity.isFinishing && !activity.isDestroyed
 
     private fun isNightMode(context: Context): Boolean =
         (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==

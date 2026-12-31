@@ -56,7 +56,6 @@ class ConfigManager(context: Context) {
         "openai_thinking_on_params",
         "{\"reasoning_effort\": \"medium\"}",
     )
-    var translationStubMode: Boolean by Pref("phase2_translation_stub_mode", false)
     var onboardingCompleted: Boolean by Pref("onboarding_completed", false)
 
     fun commitBatch(block: SharedPreferences.Editor.() -> Unit): Boolean {

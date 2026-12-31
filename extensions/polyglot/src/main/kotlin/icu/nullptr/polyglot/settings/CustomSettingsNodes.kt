@@ -468,7 +468,6 @@ internal object CustomSettingsNodes {
                         PolyglotCore.config.glossaryEnabled = it
                         TranslationScheduler.onConfigChanged()
                     },
-                    syncsScreenInPlace = true,
                 ),
                 TextSettingsNode(
                     key = "$ENTRY_KEY.glossary_entries",
@@ -543,7 +542,6 @@ internal object CustomSettingsNodes {
                     checked = { PolyglotCore.config.localCacheEnabled },
                     summary = { SettingsOptions.enabledSummary(PolyglotCore.config.localCacheEnabled) },
                     onChanged = { PolyglotCore.config.localCacheEnabled = it },
-                    syncsScreenInPlace = true,
                 ),
                 ActionSettingsNode(
                     key = "$ENTRY_KEY.clear_local_cache",
@@ -603,7 +601,6 @@ internal object CustomSettingsNodes {
                     checked = { PolyglotCore.config.debugLogEnabled },
                     summary = { SettingsOptions.enabledSummary(PolyglotCore.config.debugLogEnabled) },
                     onChanged = { PolyglotCore.config.debugLogEnabled = it },
-                    syncsScreenInPlace = true,
                 ),
                 ActionSettingsNode(
                     key = "$ENTRY_KEY.export_debug_log",

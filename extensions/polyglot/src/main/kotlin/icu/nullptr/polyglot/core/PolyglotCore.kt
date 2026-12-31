@@ -29,9 +29,6 @@ object PolyglotCore {
     var hostVersionName: String = "unknown"
         private set
 
-    val translationStubMode: Boolean
-        get() = if (isInitialized()) config.translationStubMode else false
-
     val appContext: Context
         get() = checkNotNull(contextRef) { "PolyglotCore not initialized" }
 
@@ -66,7 +63,7 @@ object PolyglotCore {
         log(
             Log.INFO,
             "PolyglotCore",
-            "Initialized core (hostVersion=$hostVersionName, stubMode=$translationStubMode, " +
+            "Initialized core (hostVersion=$hostVersionName, " +
                 "provider=${config.provider}, target=${config.targetLanguage}, model=${config.openAiModel}, " +
                 "thinking=${config.openAiThinking}, keyConfigured=${isApiKeyConfigured()})",
         )
@@ -102,31 +99,6 @@ object PolyglotCore {
         return runCatching {
             appContext.resources.getIdentifier(drawableName, "drawable", appContext.packageName)
         }.getOrDefault(0)
-    }
-
-    @JvmStatic
-    fun getConfigSummary(): String {
-        if (!isInitialized()) return "uninitialized"
-        val cfg = config
-        val keyStatus = when (cfg.provider) {
-            ConfigManager.PROVIDER_OPENAI -> if (cfg.openAiApiKey.isNotBlank()) "set(masked)" else "empty"
-            ConfigManager.PROVIDER_MICROSOFT -> if (cfg.microsoftApiKey.isNotBlank()) "set(masked)" else "empty"
-            else -> "n/a"
-        }
-        return "enabled=${cfg.enabled}, provider=${cfg.provider}, target=${cfg.targetLanguage}, " +
-            "model=${cfg.openAiModel}, thinking=${cfg.openAiThinking}, key=$keyStatus, " +
-            "watchOnly=${cfg.watchPageOnlyEnabled}, stubMode=${cfg.translationStubMode}"
-    }
-
-    @JvmStatic
-    fun getTokenUsageSummary(): String {
-        if (!isInitialized()) return "uninitialized"
-        val snap = TokenUsageTracker.snapshot()
-        return "today(${snap.todayDate}): req=${snap.today.requests}, " +
-            "tokens=${TokenUsageTracker.formatCompact(snap.today.totalTokens)}, " +
-            "cacheHits=${snap.today.cacheHitLines} | " +
-            "total: req=${snap.total.requests}, " +
-            "tokens=${TokenUsageTracker.formatCompact(snap.total.totalTokens)}"
     }
 
     fun log(priority: Int, tag: String, message: String, tr: Throwable? = null) {

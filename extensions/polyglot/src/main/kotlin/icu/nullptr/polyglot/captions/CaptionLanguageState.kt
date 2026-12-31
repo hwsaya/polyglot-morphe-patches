@@ -1,8 +1,6 @@
 package icu.nullptr.polyglot.captions
 
 import icu.nullptr.polyglot.util.logD
-import java.lang.reflect.Field
-import java.lang.reflect.Modifier
 import java.net.URLDecoder
 import java.util.Locale
 
@@ -219,29 +217,8 @@ object CaptionLanguageState {
         }
     }
 
-    private fun Any.instanceStringValues(): List<String> {
-        val values = ArrayList<String>()
-        var clazz: Class<*>? = javaClass
-        while (clazz != null) {
-            for (field in clazz.declaredFields) {
-                if (Modifier.isStatic(field.modifiers) || field.type != String::class.java) {
-                    continue
-                }
-                val value = field.getStringOrNull(this)?.trim()
-                if (!value.isNullOrEmpty()) {
-                    values += value
-                }
-            }
-            clazz = clazz.superclass
-        }
-        return values
-    }
-
-    private fun Field.getStringOrNull(instance: Any): String? =
-        runCatching {
-            isAccessible = true
-            get(instance) as? String
-        }.getOrNull()
+    private fun Any.instanceStringValues(): List<String> =
+        ReflectionFieldCache.instanceStringValues(this)
 
     internal fun normalizeLanguageCode(value: String): String? {
         val trimmed = value.trim()

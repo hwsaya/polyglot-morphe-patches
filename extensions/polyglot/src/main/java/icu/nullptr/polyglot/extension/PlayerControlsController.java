@@ -2,14 +2,17 @@ package icu.nullptr.polyglot.extension;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -20,7 +23,9 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.lang.ref.WeakReference;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -30,17 +35,35 @@ import icu.nullptr.polyglot.core.PolyglotCore;
 import icu.nullptr.polyglot.settings.PlayerQuickPanel;
 
 public final class PlayerControlsController {
-    private static final String[] SUBTITLE_BUTTON_IDS = new String[]{
-            "player_subtitle_button",
-            "subtitle_button"
-    };
+    private static final String SUBTITLE_BUTTON_PRIMARY = "player_subtitle_button";
+    private static final String SUBTITLE_BUTTON_FALLBACK = "subtitle_button";
     private static final String TOGGLE_BUTTON_TAG = "polyglot_player_toggle_button";
     private static final String ICON_DRAWABLE_NAME = "polyglot_outline_translate_24";
     private static final String ENTRY_TITLE = "PolyglotYT";
+    private static final long SCAN_COOLDOWN_MS = 300L;
 
+    private static volatile int cachedPrimarySubtitleId = -1;
+    private static volatile int cachedFallbackSubtitleId = -1;
+
+    private static final WeakHashMap<Activity, ActivityBindState> ACTIVITY_STATES = new WeakHashMap<>();
     private static final Set<View> BOUND_CC_BUTTONS = Collections.newSetFromMap(new WeakHashMap<>());
-    private static final Set<View> OBSERVED_ROOTS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<ImageButton> TOGGLE_BUTTONS = Collections.newSetFromMap(new WeakHashMap<>());
+
+    private static final class ActivityBindState {
+        final boolean isSettingsActivity;
+        final WeakReference<View> decorRef;
+        WeakReference<View> ccRef;
+        WeakReference<ImageButton> toggleRef;
+        long lastScanAtMs;
+        boolean pendingScan;
+        Runnable trailingScanRunnable;
+        ViewTreeObserver.OnGlobalLayoutListener layoutListener;
+
+        ActivityBindState(boolean isSettingsActivity, @NonNull View decor) {
+            this.isSettingsActivity = isSettingsActivity;
+            this.decorRef = new WeakReference<>(decor);
+        }
+    }
 
     private PlayerControlsController() {
     }
@@ -54,27 +77,131 @@ public final class PlayerControlsController {
         if (decor == null) {
             return;
         }
-        tryBindInRoot(decor);
-        boolean shouldObserve;
-        synchronized (OBSERVED_ROOTS) {
-            shouldObserve = OBSERVED_ROOTS.add(decor);
+        ActivityBindState state;
+        boolean newlyRegistered = false;
+        synchronized (ACTIVITY_STATES) {
+            state = ACTIVITY_STATES.get(activity);
+            if (state == null) {
+                boolean isSettings = activity.getClass().getName().toLowerCase(Locale.ROOT).contains("settings");
+                state = new ActivityBindState(isSettings, decor);
+                ACTIVITY_STATES.put(activity, state);
+                newlyRegistered = true;
+            }
         }
-        if (shouldObserve) {
-            decor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
-                tryBindInRoot(decor);
-                updateSettingsEntrySubtitleInRoot(decor);
-            });
+        final ActivityBindState finalState = state;
+        if (newlyRegistered) {
+            finalState.trailingScanRunnable = () -> {
+                View targetDecor = finalState.decorRef.get();
+                if (targetDecor == null || !targetDecor.isAttachedToWindow()) {
+                    finalState.pendingScan = false;
+                    return;
+                }
+                if (finalState.pendingScan) {
+                    finalState.pendingScan = false;
+                    runScanNow(targetDecor, finalState);
+                }
+            };
+            finalState.layoutListener = () -> {
+                if (finalState.isSettingsActivity) {
+                    updateSettingsEntrySubtitleInRoot(decor);
+                    return;
+                }
+                scheduleOrRunScan(decor, finalState);
+            };
+            decor.getViewTreeObserver().addOnGlobalLayoutListener(finalState.layoutListener);
         }
+        if (finalState.isSettingsActivity) {
+            updateSettingsEntrySubtitleInRoot(decor);
+        } else {
+            scheduleOrRunScan(decor, finalState);
+        }
+    }
+
+    public static void onActivityDestroyed(@NonNull Activity activity) {
+        ActivityBindState state;
+        synchronized (ACTIVITY_STATES) {
+            state = ACTIVITY_STATES.remove(activity);
+        }
+        if (state == null) {
+            return;
+        }
+        state.pendingScan = false;
+        View decor = state.decorRef.get();
+        if (decor != null) {
+            if (state.trailingScanRunnable != null) {
+                decor.removeCallbacks(state.trailingScanRunnable);
+            }
+            if (state.layoutListener != null) {
+                ViewTreeObserver vto = decor.getViewTreeObserver();
+                if (vto != null && vto.isAlive()) {
+                    vto.removeOnGlobalLayoutListener(state.layoutListener);
+                }
+            }
+        }
+        state.ccRef = null;
+        state.toggleRef = null;
+        state.trailingScanRunnable = null;
+        state.layoutListener = null;
     }
 
     public static void tryAttachFromAnyView(@Nullable View view) {
         if (view == null) {
             return;
         }
+        Activity activity = findActivity(view.getContext());
+        if (activity != null) {
+            ActivityBindState state;
+            synchronized (ACTIVITY_STATES) {
+                state = ACTIVITY_STATES.get(activity);
+            }
+            if (state != null) {
+                View decor = state.decorRef.get();
+                if (decor != null && !state.isSettingsActivity) {
+                    scheduleOrRunScan(decor, state);
+                    return;
+                }
+            }
+        }
         View root = view.getRootView();
         if (root != null) {
-            tryBindInRoot(root);
+            tryBindInRoot(root, null);
         }
+    }
+
+    private static void scheduleOrRunScan(@NonNull View decor, @NonNull ActivityBindState state) {
+        if (isBoundCacheValid(state)) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - state.lastScanAtMs;
+        if (elapsed >= SCAN_COOLDOWN_MS) {
+            state.pendingScan = false;
+            runScanNow(decor, state);
+            return;
+        }
+        if (!state.pendingScan && state.trailingScanRunnable != null) {
+            state.pendingScan = true;
+            long delay = Math.max(1L, SCAN_COOLDOWN_MS - elapsed);
+            decor.postDelayed(state.trailingScanRunnable, delay);
+        }
+    }
+
+    private static void runScanNow(@NonNull View decor, @NonNull ActivityBindState state) {
+        state.lastScanAtMs = SystemClock.uptimeMillis();
+        tryBindInRoot(decor, state);
+    }
+
+    private static boolean isBoundCacheValid(@NonNull ActivityBindState state) {
+        View cc = state.ccRef != null ? state.ccRef.get() : null;
+        if (cc == null || !cc.isAttachedToWindow() || !cc.isShown()) {
+            return false;
+        }
+        ImageButton toggle = state.toggleRef != null ? state.toggleRef.get() : null;
+        if (toggle == null || !toggle.isAttachedToWindow()) {
+            return false;
+        }
+        ViewParent ccParent = cc.getParent();
+        return ccParent != null && toggle.getParent() == ccParent;
     }
 
     public static void refreshToggleVisuals() {
@@ -89,6 +216,9 @@ public final class PlayerControlsController {
     }
 
     public static void updateSettingsEntrySubtitle(@NonNull Activity activity) {
+        if (!activity.getClass().getName().toLowerCase(Locale.ROOT).contains("settings")) {
+            return;
+        }
         Window window = activity.getWindow();
         if (window == null) {
             return;
@@ -101,10 +231,6 @@ public final class PlayerControlsController {
 
     private static void updateSettingsEntrySubtitleInRoot(@NonNull View root) {
         if (!PolyglotCore.isInitialized()) {
-            return;
-        }
-        String activityName = root.getContext() != null ? root.getContext().getClass().getName() : "";
-        if (!activityName.toLowerCase().contains("settings")) {
             return;
         }
         String subtitle = PolyglotCore.getEntrySubtitle();
@@ -138,22 +264,48 @@ public final class PlayerControlsController {
         }
     }
 
-    private static void tryBindInRoot(@NonNull View root) {
-        Context context = root.getContext();
-        if (context == null) {
-            return;
+    private static int resolveHostId(@NonNull String entryName, boolean isPrimary) {
+        int cached = isPrimary ? cachedPrimarySubtitleId : cachedFallbackSubtitleId;
+        if (cached != -1) {
+            return cached;
         }
-        String pkg = context.getPackageName();
-        for (String name : SUBTITLE_BUTTON_IDS) {
-            int resId = context.getResources().getIdentifier(name, "id", pkg);
-            if (resId == 0) {
-                continue;
-            }
-            View button = root.findViewById(resId);
+        Context hostCtx = PolyglotRuntime.getAppContext();
+        if (hostCtx == null) {
+            return 0;
+        }
+        int resolved = hostCtx.getResources().getIdentifier(entryName, "id", hostCtx.getPackageName());
+        if (isPrimary) {
+            cachedPrimarySubtitleId = resolved;
+        } else {
+            cachedFallbackSubtitleId = resolved;
+        }
+        return resolved;
+    }
+
+    private static void tryBindInRoot(@NonNull View root, @Nullable ActivityBindState state) {
+        int primaryId = resolveHostId(SUBTITLE_BUTTON_PRIMARY, true);
+        if (primaryId != 0) {
+            View button = root.findViewById(primaryId);
             if (button != null) {
-                bindLongClickOnCc(button, name);
-                tryInjectToggleButton(button);
+                bindLongClickOnCc(button, SUBTITLE_BUTTON_PRIMARY);
+                ImageButton toggle = tryInjectToggleButton(button);
+                if (state != null) {
+                    state.ccRef = new WeakReference<>(button);
+                    state.toggleRef = toggle != null ? new WeakReference<>(toggle) : null;
+                }
                 return;
+            }
+        }
+        int fallbackId = resolveHostId(SUBTITLE_BUTTON_FALLBACK, false);
+        if (fallbackId != 0) {
+            View button = root.findViewById(fallbackId);
+            if (button != null) {
+                bindLongClickOnCc(button, SUBTITLE_BUTTON_FALLBACK);
+                ImageButton toggle = tryInjectToggleButton(button);
+                if (state != null) {
+                    state.ccRef = new WeakReference<>(button);
+                    state.toggleRef = toggle != null ? new WeakReference<>(toggle) : null;
+                }
             }
         }
     }
@@ -175,18 +327,20 @@ public final class PlayerControlsController {
         PolyglotRuntime.logI("[PlayerControls] Bound long-press settings entry to " + resName);
     }
 
-    private static void tryInjectToggleButton(@NonNull View ccButton) {
+    @Nullable
+    private static ImageButton tryInjectToggleButton(@NonNull View ccButton) {
         ViewParent parent = ccButton.getParent();
         if (!(parent instanceof LinearLayout)) {
-            return;
+            return null;
         }
         LinearLayout bar = (LinearLayout) parent;
-        if (bar.findViewWithTag(TOGGLE_BUTTON_TAG) != null) {
-            return;
+        View existing = bar.findViewWithTag(TOGGLE_BUTTON_TAG);
+        if (existing instanceof ImageButton) {
+            return (ImageButton) existing;
         }
         int iconResId = PolyglotCore.getDrawableResId(ICON_DRAWABLE_NAME);
         if (iconResId == 0) {
-            return;
+            return null;
         }
         try {
             Context ctx = ccButton.getContext();
@@ -246,15 +400,17 @@ public final class PlayerControlsController {
 
             int ccIndex = bar.indexOfChild(ccButton);
             if (ccIndex < 0) {
-                return;
+                return null;
             }
             bar.addView(toggleBtn, ccIndex, lp);
             synchronized (TOGGLE_BUTTONS) {
                 TOGGLE_BUTTONS.add(toggleBtn);
             }
             PolyglotRuntime.logI("[PlayerControls] Injected Polyglot toggle button beside CC (index=" + ccIndex + ")");
+            return toggleBtn;
         } catch (Throwable t) {
             PolyglotRuntime.logW("[PlayerControls] Toggle injection skipped, falling back to long-press CC: " + t.getMessage());
+            return null;
         }
     }
 
@@ -276,6 +432,22 @@ public final class PlayerControlsController {
         } catch (Throwable t) {
             PolyglotRuntime.logE("[PlayerControls] Failed to launch settings host", t);
         }
+    }
+
+    @Nullable
+    private static Activity findActivity(@Nullable Context context) {
+        Context current = context;
+        while (current != null) {
+            if (current instanceof Activity) {
+                return (Activity) current;
+            }
+            if (current instanceof ContextWrapper) {
+                current = ((ContextWrapper) current).getBaseContext();
+            } else {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static int dp(@NonNull Context context, int value) {

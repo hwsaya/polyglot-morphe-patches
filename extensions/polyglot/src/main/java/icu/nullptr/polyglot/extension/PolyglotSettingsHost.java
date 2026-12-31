@@ -73,6 +73,13 @@ public final class PolyglotSettingsHost {
         return PolyglotSettingsScreen.onActivityResult(activity, requestCode, resultCode, data);
     }
 
+    public static void onDestroy(@Nullable Activity activity) {
+        if (activity == null || !shouldInterceptSilent(activity)) {
+            return;
+        }
+        PolyglotSettingsScreen.detach(activity);
+    }
+
     public static boolean isPolyglotSettingsActivity(@Nullable Activity activity) {
         if (activity == null) {
             return false;

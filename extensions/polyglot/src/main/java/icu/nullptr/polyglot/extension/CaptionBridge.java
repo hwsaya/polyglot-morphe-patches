@@ -5,8 +5,6 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -18,42 +16,18 @@ public final class CaptionBridge {
     private static final WeakHashMap<View, String> LAST_OVERLAY_KEY = new WeakHashMap<>();
     private static volatile String lastTrackKey = null;
 
-    private static final AtomicInteger TIMELINE_HITS = new AtomicInteger(0);
     private static final AtomicInteger RENDER_HITS = new AtomicInteger(0);
     private static final AtomicInteger OVERLAY_HITS = new AtomicInteger(0);
     private static final AtomicInteger TRACK_HITS = new AtomicInteger(0);
-    private static volatile String lastRenderSummary = "none";
 
     private CaptionBridge() {
     }
 
     public static void onTimelineBuilt(@Nullable Object timeline) {
-        int hit = TIMELINE_HITS.incrementAndGet();
         if (timeline == null) {
-            PolyglotRuntime.logD("[Polyglot][Timeline#" + hit + "] null");
+            PolyglotRuntime.logD("[Polyglot][Timeline] null");
             return;
         }
-        StringBuilder sizes = new StringBuilder();
-        try {
-            Class<?> cls = timeline.getClass();
-            for (Field field : cls.getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers())) {
-                    continue;
-                }
-                if (List.class.isAssignableFrom(field.getType())) {
-                    field.setAccessible(true);
-                    Object val = field.get(timeline);
-                    int size = (val instanceof List<?>) ? ((List<?>) val).size() : -1;
-                    if (sizes.length() > 0) {
-                        sizes.append(",");
-                    }
-                    sizes.append(field.getName()).append("=").append(size);
-                }
-            }
-        } catch (Throwable t) {
-            sizes.append("err=").append(t.getClass().getSimpleName());
-        }
-        PolyglotRuntime.logI("[Polyglot][Timeline#" + hit + "] class=" + timeline.getClass().getName() + " lists=[" + sizes + "]");
         try {
             CaptionPipeline.onTimelineBuilt(timeline);
         } catch (Throwable t) {
@@ -83,22 +57,24 @@ public final class CaptionBridge {
             }
         }
         CharSequence result = text;
+        String playerSummary = "skipped";
         try {
-            result = CaptionPipeline.onCaptionRenderText(view, text, methodName);
+            CaptionPipeline.RenderTextOutcome outcome =
+                    CaptionPipeline.onCaptionRenderTextWithSummary(view, text, methodName);
+            result = outcome.getText();
+            playerSummary = outcome.getPlayerSummary();
         } catch (Throwable t) {
             PolyglotRuntime.logE("CaptionPipeline.onCaptionRenderText failed", t);
             result = text;
         }
         if (shouldLog) {
             int hit = RENDER_HITS.incrementAndGet();
-            PlayerTypeReader.Snapshot snapshot = PlayerTypeReader.readSnapshot(view);
             boolean replaced = result != null && !result.toString().equals(textValue);
             String preview = shorten(textValue, 60);
             String viewName = view == null ? "null" : view.getClass().getName();
-            String summary = "hit=" + hit + " replaced=" + replaced + " player=" + snapshot
-                    + " len=" + textValue.length() + " text=\"" + preview + "\"";
-            lastRenderSummary = summary;
-            PolyglotRuntime.logI("[Polyglot][RenderText#" + hit + "] view=" + viewName + " " + summary);
+            PolyglotRuntime.logI("[Polyglot][RenderText#" + hit + "] view=" + viewName
+                    + " hit=" + hit + " replaced=" + replaced + " player=" + playerSummary
+                    + " len=" + textValue.length() + " text=\"" + preview + "\"");
         }
         return result;
     }
@@ -118,14 +94,15 @@ public final class CaptionBridge {
             PlayerControlsController.tryAttachFromAnyView(view);
         }
         int hit = OVERLAY_HITS.incrementAndGet();
-        PlayerTypeReader.Snapshot snapshot = PlayerTypeReader.readSnapshot(view);
-        String viewName = view == null ? "null" : view.getClass().getName();
-        PolyglotRuntime.logI("[Polyglot][OverlayUpdate#" + hit + "] view=" + viewName + " items=" + size + " player=" + snapshot);
+        String playerSummary = "skipped";
         try {
-            CaptionPipeline.onCaptionOverlayUpdate(view, items);
+            playerSummary = CaptionPipeline.onCaptionOverlayUpdateWithSummary(view, items);
         } catch (Throwable t) {
             PolyglotRuntime.logE("CaptionPipeline.onCaptionOverlayUpdate failed", t);
         }
+        String viewName = view == null ? "null" : view.getClass().getName();
+        PolyglotRuntime.logI("[Polyglot][OverlayUpdate#" + hit + "] view=" + viewName
+                + " items=" + size + " player=" + playerSummary);
     }
 
     public static void onCaptionTrackState(@Nullable Object track) {
@@ -143,19 +120,6 @@ public final class CaptionBridge {
         } catch (Throwable t) {
             PolyglotRuntime.logE("CaptionPipeline.onCaptionTrackState failed", t);
         }
-    }
-
-    @NonNull
-    public static String getDiagnosticCounters() {
-        return "timeline=" + TIMELINE_HITS.get()
-                + ", render=" + RENDER_HITS.get()
-                + ", overlay=" + OVERLAY_HITS.get()
-                + ", track=" + TRACK_HITS.get();
-    }
-
-    @NonNull
-    public static String getLastRenderSummary() {
-        return lastRenderSummary;
     }
 
     @NonNull

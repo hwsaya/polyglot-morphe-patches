@@ -2,7 +2,6 @@ package icu.nullptr.polyglot.captions
 
 import android.os.Handler
 import android.os.Looper
-import android.text.Editable
 import android.view.View
 import icu.nullptr.polyglot.core.PolyglotCore
 import icu.nullptr.polyglot.util.AlignDiag
@@ -10,9 +9,7 @@ import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logI
 import icu.nullptr.polyglot.util.logV
 import icu.nullptr.polyglot.util.logW
-import java.lang.reflect.Field
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -40,6 +37,18 @@ object CaptionPipeline {
     private val trackUpdates = AtomicInteger(0)
     private val asyncApplySkippedByPlayerMode = AtomicInteger(0)
 
+    data class RenderTextOutcome(
+        val text: CharSequence?,
+        val playerSummary: String,
+    )
+
+    private data class TimelineInspection(
+        val cues: List<CaptionCue>,
+        val candidateLists: List<Pair<String, Int>>,
+        val ambiguous: Boolean,
+        val error: Throwable?,
+    )
+
     private data class RendererState(
         val method: Method?,
         val normalizedText: String,
@@ -51,42 +60,61 @@ object CaptionPipeline {
 
     @JvmStatic
     fun onTimelineBuilt(timeline: Any?) {
-        if (!PolyglotCore.isInitialized()) return
-        val cues = extractTimelineCues(timeline)
-        if (cues.isEmpty()) return
+        if (!PolyglotCore.isInitialized() || timeline == null) return
+        val inspection = inspectTimeline(timeline)
+        val cues = inspection.cues
+        if (inspection.error != null || cues.isEmpty() || inspection.ambiguous) {
+            val listSummary = inspection.candidateLists.joinToString(",") { "${it.first}:${it.second}" }
+            val errPart = inspection.error?.let { " err=${it.javaClass.simpleName}:${it.message}" }.orEmpty()
+            logW(
+                TAG,
+                "[Polyglot][Timeline] diag class=${timeline.javaClass.name} extracted=${cues.size} " +
+                    "ambiguous=${inspection.ambiguous} lists=[$listSummary]$errPart",
+            )
+            if (cues.isEmpty()) return
+        }
         timelineCuesExtracted.addAndGet(cues.size)
         TranslationScheduler.onTimelineObserved(cues, session, ::refreshVisibleRenderers)
         logObservedCueCount(cues.size, source = "timeline")
         logI(
             TAG,
-            "[Phase2][Timeline] extracted=${cues.size} totalObserved=${session.observedCueCount()} " +
+            "[Polyglot][Timeline] extracted=${cues.size} totalObserved=${session.observedCueCount()} " +
                 "hasTimeline=${TranslationScheduler.hasTimeline()}",
         )
     }
 
     @JvmStatic
-    fun onCaptionRenderText(view: View?, text: CharSequence?, methodName: String?): CharSequence? {
+    fun onCaptionRenderText(view: View?, text: CharSequence?, methodName: String?): CharSequence? =
+        onCaptionRenderTextWithSummary(view, text, methodName).text
+
+    @JvmStatic
+    fun onCaptionRenderTextWithSummary(
+        view: View?,
+        text: CharSequence?,
+        methodName: String?,
+    ): RenderTextOutcome {
         if (applyingTranslatedText.get() == true) {
-            return text
+            return RenderTextOutcome(text, "skipped")
         }
         if (!PolyglotCore.isInitialized() || view == null || text == null) {
-            return text
+            return RenderTextOutcome(text, "skipped")
         }
         if (!PolyglotCore.config.enabled) {
             restoreSubtitleHorizontalPadding(view)
-            return text
+            return RenderTextOutcome(text, "disabled")
         }
-        if (!view.javaClass.hasInstanceFieldAssignableTo(Editable::class.java)) {
-            return text
+        if (!ReflectionFieldCache.hasEditableInstanceField(view.javaClass)) {
+            return RenderTextOutcome(text, "skipped")
         }
-        if (!PlayerModeGuard.isTranslationAllowed(view, "render")) {
+        val decision = PlayerModeGuard.evaluate(view, "render")
+        if (!decision.allowed) {
             restoreSubtitleHorizontalPadding(view)
-            return text
+            return RenderTextOutcome(text, decision.snapshotSummary)
         }
         applySubtitleHorizontalPadding(view)
         val normalizedOriginal = CaptionCue.normalize(text.toString())
         if (normalizedOriginal.isEmpty()) {
-            return text
+            return RenderTextOutcome(text, decision.snapshotSummary)
         }
         renderQueries.incrementAndGet()
         if (session.observeRenderedText(text)) {
@@ -122,14 +150,14 @@ object CaptionPipeline {
                         "trans=${AlignDiag.textSummary(translated)} " +
                         "action=${if (replacement.isEmpty()) "blank" else "block"}"
                 }
-                return replacement
+                return RenderTextOutcome(replacement, decision.snapshotSummary)
             }
             AlignDiag.log {
                 "render decision=matched_pending cueIndex=${matched.index} " +
                     "frag=${AlignDiag.textSummary(normalizedOriginal)} " +
                     "cue=${AlignDiag.textSummary(cueText)} action=passthrough"
             }
-            return text
+            return RenderTextOutcome(text, decision.snapshotSummary)
         }
         val formatted = formatCaption(text)
         if (formatted !== text && formatted.toString() != text.toString()) {
@@ -138,7 +166,7 @@ object CaptionPipeline {
                 "render decision=exact_fallback cueIndex=null " +
                     "frag=${AlignDiag.textSummary(normalizedOriginal)} action=block"
             }
-            return formatted
+            return RenderTextOutcome(formatted, decision.snapshotSummary)
         }
         val nearStartMs = TranslationScheduler.currentPlaybackMs()
         val lookup = session.findTranslatedCueContaining(
@@ -160,7 +188,7 @@ object CaptionPipeline {
                     "trans=${AlignDiag.textSummary(translation.translated)} " +
                     "action=${if (replacement.isEmpty()) "blank" else "block"}"
             }
-            return replacement
+            return RenderTextOutcome(replacement, decision.snapshotSummary)
         }
         if (lookup.ambiguous) {
             AlignDiag.log {
@@ -169,19 +197,26 @@ object CaptionPipeline {
                     "frag=${AlignDiag.textSummary(normalizedOriginal)} action=passthrough"
             }
         }
-        return text
+        return RenderTextOutcome(text, decision.snapshotSummary)
     }
 
     @JvmStatic
     fun onCaptionOverlayUpdate(view: View?, items: List<*>?) {
-        if (!PolyglotCore.isInitialized()) return
-        if (!PolyglotCore.config.enabled) return
-        if (!PlayerModeGuard.isTranslationAllowed(view, "overlay")) return
+        onCaptionOverlayUpdateWithSummary(view, items)
+    }
+
+    @JvmStatic
+    fun onCaptionOverlayUpdateWithSummary(view: View?, items: List<*>?): String {
+        if (!PolyglotCore.isInitialized()) return "skipped"
+        if (!PolyglotCore.config.enabled) return "disabled"
+        val decision = PlayerModeGuard.evaluate(view, "overlay")
+        if (!decision.allowed) return decision.snapshotSummary
         val cues = extractCueList(items)
-        if (cues.isEmpty()) return
+        if (cues.isEmpty()) return decision.snapshotSummary
         overlayCuesExtracted.addAndGet(cues.size)
         val newCount = TranslationScheduler.onOverlayObserved(cues, session, ::refreshVisibleRenderers)
         logObservedCueCount(newCount, source = "overlay")
+        return decision.snapshotSummary
     }
 
     @JvmStatic
@@ -199,7 +234,7 @@ object CaptionPipeline {
         )
         logD(
             TAG,
-            "[Phase2][TrackState] lang=${CaptionLanguageState.currentSourceLanguage()} " +
+            "[Polyglot][TrackState] lang=${CaptionLanguageState.currentSourceLanguage()} " +
                 "videoChanged=${update.videoChanged} langChanged=${update.languageChanged} " +
                 "disabled=${update.captionsDisabled} clear=$shouldClearRenderers",
         )
@@ -472,17 +507,43 @@ object CaptionPipeline {
         }
     }
 
-    private fun extractTimelineCues(result: Any?): List<CaptionCue> {
-        if (result == null) return emptyList()
-        val lists = result.instanceFieldValues()
-            .filterIsInstance<List<*>>()
-            .filter { it.isNotEmpty() }
-        val texts = lists.firstOrNull { list -> list.any { it is CharSequence } } ?: return emptyList()
-        val timeLists = lists.filter { list -> list.all { it is Number } }
-        if (timeLists.size < 2) return emptyList()
+    private fun inspectTimeline(result: Any): TimelineInspection {
+        val candidateLists = ArrayList<Pair<String, Int>>()
+        val nonEmptyLists = ArrayList<List<*>>()
+        val error = runCatching {
+            for (field in ReflectionFieldCache.getInstanceFields(result.javaClass)) {
+                val value = runCatching { field.get(result) }.getOrNull()
+                if (value is List<*>) {
+                    candidateLists += field.name to value.size
+                    if (value.isNotEmpty()) {
+                        nonEmptyLists += value
+                    }
+                }
+            }
+        }.exceptionOrNull()
+
+        if (error != null) {
+            return TimelineInspection(emptyList(), candidateLists, ambiguous = false, error = error)
+        }
+
+        val textLists = nonEmptyLists.filter { list -> list.any { it is CharSequence } }
+        val texts = textLists.firstOrNull()
+            ?: return TimelineInspection(emptyList(), candidateLists, ambiguous = false, error = null)
+        val timeLists = nonEmptyLists.filter { list -> list.all { it is Number } }
+        if (timeLists.size < 2) {
+            return TimelineInspection(emptyList(), candidateLists, ambiguous = false, error = null)
+        }
+
         val (starts, ends) = orderedTimelineTimeLists(timeLists[0], timeLists[1])
+        val ambiguous = textLists.size > 1 ||
+            timeLists.size > 2 ||
+            starts.size != ends.size ||
+            starts.size != texts.size
+
         val size = minOf(starts.size, ends.size, texts.size)
-        if (size == 0) return emptyList()
+        if (size == 0) {
+            return TimelineInspection(emptyList(), candidateLists, ambiguous = ambiguous, error = null)
+        }
         val cues = ArrayList<CaptionCue>(size)
         for (index in 0 until size) {
             val text = texts[index] as? CharSequence ?: continue
@@ -497,7 +558,7 @@ object CaptionPipeline {
                 ),
             )
         }
-        return cues
+        return TimelineInspection(cues, candidateLists, ambiguous = ambiguous, error = null)
     }
 
     private fun extractCueList(arg: Any?): List<CaptionCue> {
@@ -508,7 +569,8 @@ object CaptionPipeline {
     }
 
     private fun Any.toCaptionCue(): CaptionCue? {
-        val texts = instanceFieldValues()
+        val values = ReflectionFieldCache.instanceFieldValues(this)
+        val texts = values
             .filterIsInstance<CharSequence>()
             .map { CaptionCue.normalize(it.toString()) }
             .filter { it.isNotEmpty() }
@@ -516,12 +578,14 @@ object CaptionPipeline {
             return null
         }
         val text = texts.maxByOrNull { it.length } ?: return null
+        val startMs = values.firstNotNullOfOrNull { it as? Long } ?: CaptionCue.UNKNOWN_TIME_MS
+        val windowId = values.firstNotNullOfOrNull { it as? Int } ?: CaptionCue.UNKNOWN_WINDOW_ID
         return CaptionCue(
             videoId = "",
-            startMs = firstInstanceFieldValue<Long>() ?: CaptionCue.UNKNOWN_TIME_MS,
+            startMs = startMs,
             endMs = CaptionCue.UNKNOWN_TIME_MS,
             text = text,
-            windowId = firstInstanceFieldValue<Int>() ?: CaptionCue.UNKNOWN_WINDOW_ID,
+            windowId = windowId,
         )
     }
 
@@ -539,41 +603,6 @@ object CaptionPipeline {
         } else {
             second to first
         }
-    }
-
-    private inline fun <reified T> Any.firstInstanceFieldValue(): T? =
-        instanceFieldValues().firstNotNullOfOrNull { it as? T }
-
-    private fun Any.instanceFieldValues(): List<Any?> {
-        val values = ArrayList<Any?>()
-        var clazz: Class<*>? = javaClass
-        while (clazz != null) {
-            for (field in clazz.declaredFields) {
-                if (Modifier.isStatic(field.modifiers)) continue
-                values += field.getValueOrNull(this)
-            }
-            clazz = clazz.superclass
-        }
-        return values
-    }
-
-    private fun Field.getValueOrNull(instance: Any): Any? =
-        runCatching {
-            isAccessible = true
-            get(instance)
-        }.getOrNull()
-
-    private fun Class<*>.hasInstanceFieldAssignableTo(type: Class<*>): Boolean {
-        var clazz: Class<*>? = this
-        while (clazz != null) {
-            for (field in clazz.declaredFields) {
-                if (!Modifier.isStatic(field.modifiers) && type.isAssignableFrom(field.type)) {
-                    return true
-                }
-            }
-            clazz = clazz.superclass
-        }
-        return false
     }
 
     private fun logObservedCueCount(newCueCount: Int, source: String) {

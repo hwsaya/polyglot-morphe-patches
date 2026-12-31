@@ -1,7 +1,9 @@
 package icu.nullptr.polyglot.settings
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.os.Handler
@@ -25,9 +27,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import icu.nullptr.polyglot.core.PolyglotCore
-import icu.nullptr.polyglot.settings.ConfigTransfer
-import icu.nullptr.polyglot.settings.OpenAiPreset
-import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.translate.ConnectivityTestResult
 import icu.nullptr.polyglot.translate.ConnectivityTester
 import icu.nullptr.polyglot.translate.TokenUsageTracker
@@ -47,23 +46,33 @@ internal class SettingsDialogs(
 ) {
     private val connectivityTestRunning = AtomicBoolean(false)
 
+    @Volatile
+    private var activeDialog: AlertDialog? = null
+
+    fun dismissActiveDialog() {
+        val current = activeDialog ?: return
+        activeDialog = null
+        runCatching { current.dismiss() }
+    }
+
     fun openSelectionDialog(node: SelectionSettingsNode) {
         val labels = node.options.map { it.label as CharSequence }.toTypedArray()
         val checkedIndex = node.options.indexOfFirst { it.value == node.selectedValue() }
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(node.title)
-            .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
-                val option = node.options.getOrNull(which) ?: return@setSingleChoiceItems
-                if (option.value != node.selectedValue()) {
-                    node.onSelected(option.value)
-                    onSyncScreen()
-                } else {
-                    onRefreshSummaries()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(node.title)
+                .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
+                    val option = node.options.getOrNull(which) ?: return@setSingleChoiceItems
+                    if (option.value != node.selectedValue()) {
+                        node.onSelected(option.value)
+                        onSyncScreen()
+                    } else {
+                        onRefreshSummaries()
+                    }
+                    dialog.dismiss()
                 }
-                dialog.dismiss()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     fun openTextInputDialog(node: TextSettingsNode) {
@@ -80,20 +89,18 @@ internal class SettingsDialogs(
             setSelection(text?.length ?: 0)
         }
         val container = wrapInputInContainer(dialogContext, input)
-        val dialog = AlertDialog.Builder(dialogContext)
-            .setTitle(node.title)
-            .setView(container)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                node.onSubmitted(input.text?.toString().orEmpty())
-                onSyncScreen()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        val dialog = showTracked(
+            AlertDialog.Builder(dialogContext)
+                .setTitle(node.title)
+                .setView(container)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    node.onSubmitted(input.text?.toString().orEmpty())
+                    onSyncScreen()
+                }
+                .setNegativeButton(android.R.string.cancel, null),
+        ) ?: return
         input.requestFocus()
-        dialog.window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-        )
+        applySoftInputResize(dialog)
     }
 
     fun handleAction(action: SettingsAction) {
@@ -245,22 +252,23 @@ internal class SettingsDialogs(
             )
         }
 
-        listDialog = AlertDialog.Builder(dialogContext)
-            .setTitle(PolyglotCore.res.getString("openai_presets_title"))
-            .setView(scrollView)
-            .setPositiveButton(PolyglotCore.res.getString("preset_action_add_new")) { _, _ ->
-                if (presets.size >= ConfigTransfer.MAX_PRESET_COUNT) {
-                    Toast.makeText(
-                        baseContext(),
-                        PolyglotCore.res.getString("preset_limit_reached_toast", ConfigTransfer.MAX_PRESET_COUNT),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                } else {
-                    openAddPresetDialog()
+        listDialog = showTracked(
+            AlertDialog.Builder(dialogContext)
+                .setTitle(PolyglotCore.res.getString("openai_presets_title"))
+                .setView(scrollView)
+                .setPositiveButton(PolyglotCore.res.getString("preset_action_add_new")) { _, _ ->
+                    if (presets.size >= ConfigTransfer.MAX_PRESET_COUNT) {
+                        Toast.makeText(
+                            baseContext(),
+                            PolyglotCore.res.getString("preset_limit_reached_toast", ConfigTransfer.MAX_PRESET_COUNT),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        openAddPresetDialog()
+                    }
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun openPresetActionDialog(preset: OpenAiPreset) {
@@ -270,38 +278,39 @@ internal class SettingsDialogs(
         val deleteLabel = PolyglotCore.res.getString("preset_action_delete")
         val actions = arrayOf<CharSequence>(applyLabel, overwriteLabel, renameLabel, deleteLabel)
 
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(preset.name)
-            .setItems(actions) { _, which ->
-                when (actions[which].toString()) {
-                    applyLabel -> {
-                        val applied = ConfigTransfer.applyPreset(preset.id)
-                        if (applied != null) {
-                            Toast.makeText(
-                                baseContext(),
-                                PolyglotCore.res.getString("preset_applied_toast", applied.name),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            onSyncScreen()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(preset.name)
+                .setItems(actions) { _, which ->
+                    when (actions[which].toString()) {
+                        applyLabel -> {
+                            val applied = ConfigTransfer.applyPreset(preset.id)
+                            if (applied != null) {
+                                Toast.makeText(
+                                    baseContext(),
+                                    PolyglotCore.res.getString("preset_applied_toast", applied.name),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                onSyncScreen()
+                            }
                         }
-                    }
-                    overwriteLabel -> {
-                        val updated = ConfigTransfer.overwritePresetWithCurrent(preset.id)
-                        if (updated != null) {
-                            Toast.makeText(
-                                baseContext(),
-                                PolyglotCore.res.getString("preset_overwritten_toast", updated.name),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            onSyncScreen()
+                        overwriteLabel -> {
+                            val updated = ConfigTransfer.overwritePresetWithCurrent(preset.id)
+                            if (updated != null) {
+                                Toast.makeText(
+                                    baseContext(),
+                                    PolyglotCore.res.getString("preset_overwritten_toast", updated.name),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                onSyncScreen()
+                            }
                         }
+                        renameLabel -> openRenamePresetDialog(preset)
+                        deleteLabel -> confirmDeletePreset(preset)
                     }
-                    renameLabel -> openRenamePresetDialog(preset)
-                    deleteLabel -> confirmDeletePreset(preset)
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun openAddPresetDialog() {
@@ -315,33 +324,31 @@ internal class SettingsDialogs(
             setText(defaultName)
             setSelection(text?.length ?: 0)
         }
-        val dialog = AlertDialog.Builder(dialogContext)
-            .setTitle(PolyglotCore.res.getString("preset_add_name_prompt"))
-            .setView(wrapInputInContainer(dialogContext, input))
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val created = ConfigTransfer.addPresetFromCurrent(input.text?.toString().orEmpty())
-                if (created != null) {
-                    Toast.makeText(
-                        baseContext(),
-                        PolyglotCore.res.getString("preset_added_toast", created.name),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    onSyncScreen()
-                } else {
-                    Toast.makeText(
-                        baseContext(),
-                        PolyglotCore.res.getString("preset_limit_reached_toast", ConfigTransfer.MAX_PRESET_COUNT),
-                        Toast.LENGTH_SHORT,
-                    ).show()
+        val dialog = showTracked(
+            AlertDialog.Builder(dialogContext)
+                .setTitle(PolyglotCore.res.getString("preset_add_name_prompt"))
+                .setView(wrapInputInContainer(dialogContext, input))
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    val created = ConfigTransfer.addPresetFromCurrent(input.text?.toString().orEmpty())
+                    if (created != null) {
+                        Toast.makeText(
+                            baseContext(),
+                            PolyglotCore.res.getString("preset_added_toast", created.name),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        onSyncScreen()
+                    } else {
+                        Toast.makeText(
+                            baseContext(),
+                            PolyglotCore.res.getString("preset_limit_reached_toast", ConfigTransfer.MAX_PRESET_COUNT),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                .setNegativeButton(android.R.string.cancel, null),
+        ) ?: return
         input.requestFocus()
-        dialog.window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-        )
+        applySoftInputResize(dialog)
     }
 
     private fun openRenamePresetDialog(preset: OpenAiPreset) {
@@ -352,46 +359,45 @@ internal class SettingsDialogs(
             setText(preset.name)
             setSelection(text?.length ?: 0)
         }
-        val dialog = AlertDialog.Builder(dialogContext)
-            .setTitle(PolyglotCore.res.getString("preset_rename_prompt"))
-            .setView(wrapInputInContainer(dialogContext, input))
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val renamed = ConfigTransfer.renamePreset(preset.id, input.text?.toString().orEmpty())
-                if (renamed != null) {
-                    Toast.makeText(
-                        baseContext(),
-                        PolyglotCore.res.getString("preset_renamed_toast", renamed.name),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    onSyncScreen()
+        val dialog = showTracked(
+            AlertDialog.Builder(dialogContext)
+                .setTitle(PolyglotCore.res.getString("preset_rename_prompt"))
+                .setView(wrapInputInContainer(dialogContext, input))
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    val renamed = ConfigTransfer.renamePreset(preset.id, input.text?.toString().orEmpty())
+                    if (renamed != null) {
+                        Toast.makeText(
+                            baseContext(),
+                            PolyglotCore.res.getString("preset_renamed_toast", renamed.name),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        onSyncScreen()
+                    }
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                .setNegativeButton(android.R.string.cancel, null),
+        ) ?: return
         input.requestFocus()
-        dialog.window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-        )
+        applySoftInputResize(dialog)
     }
 
     private fun confirmDeletePreset(preset: OpenAiPreset) {
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("preset_action_delete"))
-            .setMessage(PolyglotCore.res.getString("preset_delete_confirm_message", preset.name))
-            .setPositiveButton(PolyglotCore.res.getString("preset_action_delete")) { _, _ ->
-                val removed = ConfigTransfer.deletePreset(preset.id)
-                if (removed != null) {
-                    Toast.makeText(
-                        baseContext(),
-                        PolyglotCore.res.getString("preset_deleted_toast", removed.name),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    onSyncScreen()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(PolyglotCore.res.getString("preset_action_delete"))
+                .setMessage(PolyglotCore.res.getString("preset_delete_confirm_message", preset.name))
+                .setPositiveButton(PolyglotCore.res.getString("preset_action_delete")) { _, _ ->
+                    val removed = ConfigTransfer.deletePreset(preset.id)
+                    if (removed != null) {
+                        Toast.makeText(
+                            baseContext(),
+                            PolyglotCore.res.getString("preset_deleted_toast", removed.name),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        onSyncScreen()
+                    }
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun extractEndpointHost(endpoint: String): String {
@@ -405,28 +411,30 @@ internal class SettingsDialogs(
             PolyglotCore.res.getString("export_config_safe_option"),
             PolyglotCore.res.getString("export_config_full_option"),
         )
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("export_config_title"))
-            .setItems(options) { _, which ->
-                if (which == 1) {
-                    confirmExportWithSecrets()
-                } else {
-                    exportConfig(includeSecrets = false)
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(PolyglotCore.res.getString("export_config_title"))
+                .setItems(options) { _, which ->
+                    if (which == 1) {
+                        confirmExportWithSecrets()
+                    } else {
+                        exportConfig(includeSecrets = false)
+                    }
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun confirmExportWithSecrets() {
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("export_secret_warning_title"))
-            .setMessage(PolyglotCore.res.getString("export_secret_warning_message"))
-            .setPositiveButton(PolyglotCore.res.getString("export_secret_confirm")) { _, _ ->
-                exportConfig(includeSecrets = true)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(PolyglotCore.res.getString("export_secret_warning_title"))
+                .setMessage(PolyglotCore.res.getString("export_secret_warning_message"))
+                .setPositiveButton(PolyglotCore.res.getString("export_secret_confirm")) { _, _ ->
+                    exportConfig(includeSecrets = true)
+                }
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun exportConfig(includeSecrets: Boolean) {
@@ -438,6 +446,7 @@ internal class SettingsDialogs(
                     includeSecrets = includeSecrets,
                 )
                 mainHandler.post {
+                    if (!isContextAlive(baseContext())) return@post
                     result.onSuccess { path ->
                         val msgRes = if (includeSecrets) {
                             "export_config_success_full"
@@ -466,6 +475,7 @@ internal class SettingsDialogs(
     fun importJsonText(raw: String) {
         ConfigTransfer.importFromJson(raw)
             .onSuccess { count ->
+                if (!isContextAlive(baseContext())) return
                 Toast.makeText(
                     baseContext(),
                     PolyglotCore.res.getString("import_config_success", count),
@@ -474,6 +484,7 @@ internal class SettingsDialogs(
                 onSyncScreen()
             }
             .onFailure { error ->
+                if (!isContextAlive(baseContext())) return
                 val reason = error.message ?: "Invalid JSON"
                 Toast.makeText(
                     baseContext(),
@@ -509,12 +520,9 @@ internal class SettingsDialogs(
                 onPickImportFile.invoke()
             }
         }
-        val dialog = builder.show()
+        val dialog = showTracked(builder) ?: return
         input.requestFocus()
-        dialog.window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-        )
+        applySoftInputResize(dialog)
     }
 
     private fun clearLocalCache() {
@@ -528,53 +536,57 @@ internal class SettingsDialogs(
             return
         }
         val sizeText = formatBytes(stats.sizeBytes)
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("clear_local_cache"))
-            .setMessage(
-                PolyglotCore.res.getString("clear_local_cache_confirm_message",
-                    stats.entryCount,
-                    sizeText,
-                ),
-            )
-            .setPositiveButton(PolyglotCore.res.getString("confirm_clear_action")) { _, _ ->
-                val cleared = TranslationCache.clear()
-                Toast.makeText(
-                    baseContext(),
-                    PolyglotCore.res.getString("clear_local_cache_done", cleared),
-                    Toast.LENGTH_SHORT,
-                ).show()
-                onSyncScreen()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(PolyglotCore.res.getString("clear_local_cache"))
+                .setMessage(
+                    PolyglotCore.res.getString(
+                        "clear_local_cache_confirm_message",
+                        stats.entryCount,
+                        sizeText,
+                    ),
+                )
+                .setPositiveButton(PolyglotCore.res.getString("confirm_clear_action")) { _, _ ->
+                    val cleared = TranslationCache.clear()
+                    Toast.makeText(
+                        baseContext(),
+                        PolyglotCore.res.getString("clear_local_cache_done", cleared),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    onSyncScreen()
+                }
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun showTokenUsageDialog() {
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("token_usage_title"))
-            .setMessage(PromptSettings.tokenUsageDetailMessage())
-            .setPositiveButton(android.R.string.ok, null)
-            .setNeutralButton(PolyglotCore.res.getString("token_usage_reset")) { _, _ ->
-                confirmResetTokenUsage()
-            }
-            .show()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(PolyglotCore.res.getString("token_usage_title"))
+                .setMessage(PromptSettings.tokenUsageDetailMessage())
+                .setPositiveButton(android.R.string.ok, null)
+                .setNeutralButton(PolyglotCore.res.getString("token_usage_reset")) { _, _ ->
+                    confirmResetTokenUsage()
+                },
+        )
     }
 
     private fun confirmResetTokenUsage() {
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("token_usage_reset"))
-            .setMessage(PolyglotCore.res.getString("token_usage_reset_confirm_message"))
-            .setPositiveButton(PolyglotCore.res.getString("token_usage_reset")) { _, _ ->
-                TokenUsageTracker.reset()
-                Toast.makeText(
-                    baseContext(),
-                    PolyglotCore.res.getString("token_usage_reset_done"),
-                    Toast.LENGTH_SHORT,
-                ).show()
-                onRefreshSummaries()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(PolyglotCore.res.getString("token_usage_reset"))
+                .setMessage(PolyglotCore.res.getString("token_usage_reset_confirm_message"))
+                .setPositiveButton(PolyglotCore.res.getString("token_usage_reset")) { _, _ ->
+                    TokenUsageTracker.reset()
+                    Toast.makeText(
+                        baseContext(),
+                        PolyglotCore.res.getString("token_usage_reset_done"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    onRefreshSummaries()
+                }
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun exportDebugLog() {
@@ -583,6 +595,7 @@ internal class SettingsDialogs(
             {
                 val result = FileLogger.exportToDownloads(appContext)
                 mainHandler.post {
+                    if (!isContextAlive(baseContext())) return@post
                     result.onSuccess { path ->
                         Toast.makeText(
                             baseContext(),
@@ -614,20 +627,21 @@ internal class SettingsDialogs(
             return
         }
         val sizeText = formatBytes(stats.sizeBytes)
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(PolyglotCore.res.getString("clear_debug_log"))
-            .setMessage(PolyglotCore.res.getString("clear_debug_log_confirm_message", sizeText))
-            .setPositiveButton(PolyglotCore.res.getString("confirm_clear_action")) { _, _ ->
-                FileLogger.clear()
-                Toast.makeText(
-                    baseContext(),
-                    PolyglotCore.res.getString("clear_debug_log_done"),
-                    Toast.LENGTH_SHORT,
-                ).show()
-                onSyncScreen()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(PolyglotCore.res.getString("clear_debug_log"))
+                .setMessage(PolyglotCore.res.getString("clear_debug_log_confirm_message", sizeText))
+                .setPositiveButton(PolyglotCore.res.getString("confirm_clear_action")) { _, _ ->
+                    FileLogger.clear()
+                    Toast.makeText(
+                        baseContext(),
+                        PolyglotCore.res.getString("clear_debug_log_done"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    onSyncScreen()
+                }
+                .setNegativeButton(android.R.string.cancel, null),
+        )
     }
 
     private fun testConnectivity() {
@@ -649,6 +663,7 @@ internal class SettingsDialogs(
                 val result = ConnectivityTester.testCurrentProvider()
                 mainHandler.post {
                     connectivityTestRunning.set(false)
+                    if (!isContextAlive(baseContext())) return@post
                     showConnectivityTestResult(result)
                     onRefreshSummaries()
                 }
@@ -667,11 +682,46 @@ internal class SettingsDialogs(
             is ConnectivityTestResult.Failure ->
                 PolyglotCore.res.getString("connectivity_test_failed_title") to result.message.compactForDialog()
         }
-        AlertDialog.Builder(themedDialogContext())
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(android.R.string.ok, null)
-            .show()
+        showTracked(
+            AlertDialog.Builder(themedDialogContext())
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton(android.R.string.ok, null),
+        )
+    }
+
+    private fun showTracked(builder: AlertDialog.Builder): AlertDialog? {
+        if (!isContextAlive(baseContext())) return null
+        val dialog = builder.show()
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+            }
+        }
+        return dialog
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySoftInputResize(dialog: AlertDialog) {
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
+    }
+
+    private fun isContextAlive(context: Context): Boolean {
+        val activity = unwrapActivity(context) ?: return true
+        return !activity.isFinishing && !activity.isDestroyed
+    }
+
+    private fun unwrapActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
     }
 
     private fun String.compactForDialog(): String =

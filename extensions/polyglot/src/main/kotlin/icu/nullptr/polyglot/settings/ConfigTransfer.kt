@@ -428,8 +428,8 @@ object ConfigTransfer {
                 openAiThinkingOffParams?.let { putString("openai_thinking_off_params", it); applied++ }
                 openAiThinkingOnParams?.let { putString("openai_thinking_on_params", it); applied++ }
                 mergedPresetsJson?.let { putString("openai_presets_json", it); applied++ }
+                require(applied > 0) { "No valid configuration fields found" }
             }
-            require(applied > 0) { "No valid configuration fields found" }
             require(committed) { "SharedPreferences commit failed" }
             if (provider != null) {
                 require(cfg.provider == provider) { "Post-import read-back mismatch for provider" }

@@ -13,22 +13,21 @@ import androidx.annotation.Nullable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import icu.nullptr.polyglot.captions.TranslationScheduler;
 import icu.nullptr.polyglot.core.PolyglotCore;
 
 public final class PolyglotRuntime {
     public static final String TAG = "PolyglotMorphe";
 
     private static final AtomicBoolean INITIALIZED = new AtomicBoolean(false);
-    private static final AtomicInteger INIT_CALL_COUNT = new AtomicInteger(0);
+    private static final AtomicInteger STARTED_ACTIVITIES = new AtomicInteger(0);
     private static volatile Context appContext;
     private static volatile String youtubeVersion = "unknown";
-    private static volatile String initSource = "uninitialized";
 
     private PolyglotRuntime() {
     }
 
     public static void init(@Nullable Context context) {
-        INIT_CALL_COUNT.incrementAndGet();
         if (context == null) {
             logW("PolyglotRuntime.init called with null context");
             return;
@@ -39,9 +38,9 @@ public final class PolyglotRuntime {
         }
         if (INITIALIZED.compareAndSet(false, true)) {
             appContext = resolved;
-            initSource = context.getClass().getName();
             youtubeVersion = resolveVersionName(resolved);
-            logI("PolyglotRuntime initialized from " + initSource + ", host=" + resolved.getPackageName() + " v" + youtubeVersion);
+            logI("PolyglotRuntime initialized from " + context.getClass().getName()
+                    + ", host=" + resolved.getPackageName() + " v" + youtubeVersion);
             try {
                 PolyglotCore.init(resolved, youtubeVersion);
             } catch (Throwable t) {
@@ -64,6 +63,10 @@ public final class PolyglotRuntime {
 
             @Override
             public void onActivityStarted(@NonNull Activity activity) {
+                int count = STARTED_ACTIVITIES.incrementAndGet();
+                if (count == 1 && PolyglotCore.isInitialized()) {
+                    TranslationScheduler.INSTANCE.onAppBackgroundChanged(false);
+                }
             }
 
             @Override
@@ -80,6 +83,14 @@ public final class PolyglotRuntime {
 
             @Override
             public void onActivityStopped(@NonNull Activity activity) {
+                int count = STARTED_ACTIVITIES.decrementAndGet();
+                if (count < 0) {
+                    STARTED_ACTIVITIES.set(0);
+                    count = 0;
+                }
+                if (count == 0 && !activity.isChangingConfigurations() && PolyglotCore.isInitialized()) {
+                    TranslationScheduler.INSTANCE.onAppBackgroundChanged(true);
+                }
             }
 
             @Override
@@ -88,6 +99,7 @@ public final class PolyglotRuntime {
 
             @Override
             public void onActivityDestroyed(@NonNull Activity activity) {
+                PlayerControlsController.onActivityDestroyed(activity);
             }
         });
     }
@@ -115,17 +127,8 @@ public final class PolyglotRuntime {
         return youtubeVersion;
     }
 
-    @NonNull
-    public static String getInitSource() {
-        return initSource;
-    }
-
     public static boolean isInitialized() {
         return INITIALIZED.get();
-    }
-
-    public static int getInitCallCount() {
-        return INIT_CALL_COUNT.get();
     }
 
     public static void logD(@NonNull String message) {

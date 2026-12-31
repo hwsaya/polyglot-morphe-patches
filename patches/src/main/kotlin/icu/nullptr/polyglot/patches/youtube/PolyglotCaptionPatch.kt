@@ -112,7 +112,6 @@ private val LICENSE_ACTIVITY_LIFECYCLE_SPECS = listOf(
     LifecycleGuardSpec("onPause", emptyList(), "V", required = false),
     LifecycleGuardSpec("onStop", emptyList(), "V", required = false),
     LifecycleGuardSpec("onRestart", emptyList(), "V", required = false),
-    LifecycleGuardSpec("onDestroy", emptyList(), "V", required = false),
     LifecycleGuardSpec("onConfigurationChanged", listOf("Landroid/content/res/Configuration;"), "V", required = false),
     LifecycleGuardSpec("onNewIntent", listOf("Landroid/content/Intent;"), "V", required = false),
     LifecycleGuardSpec("onOptionsItemSelected", listOf("Landroid/view/MenuItem;"), "Z", required = false),
@@ -466,8 +465,66 @@ private fun hookLicenseActivityLifecycle(logger: Logger) {
         guardLifecycleMethod(mutableClass, superClass, spec, logger)
     }
 
+    ensureOnDestroyHook(mutableClass, superClass, logger)
     ensureOnBackPressedHook(mutableClass, superClass, logger)
     ensureOnActivityResultHook(mutableClass, superClass, logger)
+}
+
+private fun ensureOnDestroyHook(
+    mutableClass: MutableClass,
+    superClass: String,
+    logger: Logger,
+) {
+    val existing = mutableClass.methods.firstOrNull { method ->
+        method.name == "onDestroy"
+            && method.parameterTypes.isEmpty()
+            && method.returnType == "V"
+            && method.implementation != null
+    }
+    if (existing != null) {
+        existing.addInstructions(
+            0,
+            """
+                const-string t0, "onDestroy"
+                invoke-static { p0, t0 }, $SETTINGS_HOST_CLASS->shouldGuardLifecycle(Landroid/app/Activity;Ljava/lang/String;)Z
+                move-result t0
+                if-eqz t0, :polyglot_passthrough
+                invoke-static { p0 }, $SETTINGS_HOST_CLASS->onDestroy(Landroid/app/Activity;)V
+                invoke-super { p0 }, $superClass->onDestroy()V
+                return-void
+                :polyglot_passthrough
+                nop
+            """,
+        )
+        logger.info("[PolyglotYT] Guarded existing $LICENSE_ACTIVITY_DESCRIPTOR->onDestroy()V (super=$superClass)")
+        return
+    }
+
+    val synthesized = ImmutableMethod(
+        mutableClass.type,
+        "onDestroy",
+        emptyList(),
+        "V",
+        AccessFlags.PROTECTED.value,
+        null,
+        null,
+        ImmutableMethodImplementation(2, emptyList(), null, null),
+    ).toMutable()
+    synthesized.addInstructions(
+        0,
+        """
+            const-string v0, "onDestroy"
+            invoke-static { p0, v0 }, $SETTINGS_HOST_CLASS->shouldGuardLifecycle(Landroid/app/Activity;Ljava/lang/String;)Z
+            move-result v0
+            if-eqz v0, :polyglot_passthrough
+            invoke-static { p0 }, $SETTINGS_HOST_CLASS->onDestroy(Landroid/app/Activity;)V
+            :polyglot_passthrough
+            invoke-super { p0 }, $superClass->onDestroy()V
+            return-void
+        """,
+    )
+    mutableClass.methods.add(synthesized)
+    logger.info("[PolyglotYT] Added $LICENSE_ACTIVITY_DESCRIPTOR->onDestroy()V hook (super=$superClass)")
 }
 
 private fun ensureOnBackPressedHook(

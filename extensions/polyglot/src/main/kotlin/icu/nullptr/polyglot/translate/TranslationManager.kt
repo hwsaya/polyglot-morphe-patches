@@ -662,15 +662,6 @@ object TranslationManager {
         failureLabel: String,
         translateUncached: (normalizedSource: String, uncached: List<String>) -> Boolean,
     ): Boolean {
-        if (PolyglotCore.translationStubMode) {
-            val nonEmptyCount = texts.count { CaptionCue.normalize(it).isNotEmpty() }
-            logI(
-                TAG,
-                "[Phase2][Stub] Short-circuited $failureLabel (lines=$nonEmptyCount, src=$sourceLanguage, dst=$targetLanguage, ctx=$context, urgent=$urgent)",
-            )
-            onComplete(true)
-            return true
-        }
         if (!PolyglotCore.isApiKeyConfigured()) {
             DegradeNotifier.notifyApiKeyMissing()
             onComplete(true)
@@ -727,7 +718,7 @@ object TranslationManager {
                     }
                     logI(
                         TAG,
-                        "[Phase2][Real] Dispatching $failureLabel (provider=${PolyglotCore.config.provider}, " +
+                        "[Polyglot][Real] Dispatching $failureLabel (provider=${PolyglotCore.config.provider}, " +
                             "model=${PolyglotCore.config.openAiModel}, lines=${uncached.size}, " +
                             "src=$normalizedSource, dst=$targetLanguage, ctx=$context, urgent=$urgent)",
                     )
@@ -736,7 +727,7 @@ object TranslationManager {
                     if (isGenerationActive(generation)) {
                         val category = classifyError(e)
                         val safeMsg = sanitizeErrorMessage(e.message)
-                        logW(TAG, "[Phase2][Error][$category] $failureLabel failed (lines=${claimed.size}): $safeMsg")
+                        logW(TAG, "[Polyglot][Error][$category] $failureLabel failed (lines=${claimed.size}): $safeMsg")
                     }
                 } finally {
                     claimed.forEach { inFlight.remove(keys.getValue(it)) }
