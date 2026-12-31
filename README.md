@@ -1,6 +1,6 @@
 # polyglot-morphe-patches
 
-Standalone third-party Morphe patch source for migrating [PolyglotYT](https://github.com/hwsaya/PolyglotYT) (`0.4.3`, `bc4e93d`) to YouTube patched via Morphe.
+Standalone third-party Morphe patch source for migrating [PolyglotYT](https://github.com/hwsaya/PolyglotYT) (`0.4.3`) to YouTube patched via Morphe.
 
 ## Verified Compatibility Matrix
 
